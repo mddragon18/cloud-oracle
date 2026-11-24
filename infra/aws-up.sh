@@ -89,8 +89,11 @@ docker ps
 if ! swapon --noheadings 2>/dev/null | grep -q .; then
     fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
 fi
-dnf install -y python3-pip -q
-python3 -m venv /opt/loadenv
+# python3.11, not the AL2023 default 3.9: gevent has no py3.9 wheels and
+# building it from source needs gcc/libev, which we don't install (Nov 24 run
+# failed exactly that way).
+dnf install -y python3.11 python3.11-pip -q
+python3.11 -m venv /opt/loadenv
 /opt/loadenv/bin/pip install -q locust
 cat > /etc/systemd/system/oracle-load.service <<UNIT
 [Unit]
