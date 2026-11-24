@@ -4,7 +4,9 @@
 # uploading metrics.csv to S3 via the instance profile. Tagged project=oracle.
 # Everything aws-up.sh creates is torn down by aws-down.sh.
 #
-# Locust runs from your laptop afterwards (see "NEXT" output below).
+# The load generator runs ON the box (systemd + locust against 127.0.0.1:8090),
+# so the laptop can be off for the whole run. Tune with RUN_HOURS (self-stop),
+# BASE_USERS/PEAK_USERS for the 24 h sine shape.
 set -euo pipefail
 
 REGION=${REGION:-ap-south-1}
@@ -13,6 +15,10 @@ KEYPAIR=${KEYPAIR:-oracle-key}
 SG_NAME=oracle-sg
 ROLE=oracle-ec2-role
 PROFILE=oracle-ec2
+RUN_HOURS=${RUN_HOURS:-72}
+BASE_USERS=${BASE_USERS:-1}
+PEAK_USERS=${PEAK_USERS:-3}
+RUN_S=$((RUN_HOURS * 3600))
 REPO=https://github.com/mddragon18/cloud-oracle.git
 
 command -v aws >/dev/null || { echo "need aws cli"; exit 1; }
@@ -76,6 +82,34 @@ docker run -d --name nginx --network oracle -p 8090:80 \\
     -v /opt/cloud-oracle/workload/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro \\
     nginx:alpine
 docker ps
+
+# --- on-box load generator: 24 h sine from localhost, self-stops at RUN_S ---
+# 1 GB swap: the 3-replica stack sits ~75% of 2 GB; headroom prevents OOM-kills
+# (swap also makes sustained-load replica deaths like Nov 7's i-01 far rarer).
+if ! swapon --noheadings 2>/dev/null | grep -q .; then
+    fallocate -l 1G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+fi
+dnf install -y python3-pip -q
+python3 -m venv /opt/loadenv
+/opt/loadenv/bin/pip install -q locust
+cat > /etc/systemd/system/oracle-load.service <<UNIT
+[Unit]
+Description=cloud-oracle on-box locust (24h sine)
+After=docker.service
+
+[Service]
+# docker build finishes ~3-4 min after boot; wait before first requests
+ExecStartPre=/bin/sleep 240
+ExecStart=/opt/loadenv/bin/locust -f /opt/cloud-oracle/workload/locust/locustfile.py -H http://127.0.0.1:8090 --headless --csv=/opt/load/locust
+Environment=PATTERN=cycle CYCLE_S=86400 RUN_S=$RUN_S BASE_USERS=$BASE_USERS PEAK_USERS=$PEAK_USERS
+StandardOutput=append:/var/log/oracle-load.log
+StandardError=inherit
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+mkdir -p /opt/load
+systemctl enable --now oracle-load
 EOF
 )
 
@@ -102,7 +136,11 @@ echo "$INSTANCE_ID" > /tmp/oracle-instance-id
 echo "$DNS"         > /tmp/oracle-instance-dns
 echo
 echo "docker build takes ~3-4 min after boot; stack ready around: $DNS:8090"
-echo "NEXT (laptop, in repo root):"
-echo "  workload/.venv/bin/locust -f workload/locust/locustfile.py -H http://$DNS:8090 --headless -t 10m"
-echo "then: aws s3 ls s3://$BUCKET/   # collector uploads every 5 min"
+echo "load self-generates on the box (24 h sine, $BASE_USERS->$PEAK_USERS users),"
+echo "self-stops after $RUN_HOURS h — laptop not needed. Watch with:"
+echo "  aws s3 ls s3://$BUCKET/metrics/ --recursive   # collector uploads every 5 min"
+echo "  aws cloudwatch get-metric-statistics --region $REGION --namespace AWS/EC2 \\"
+echo "    --metric-name CPUCreditBalance --dimensions Name=InstanceId,Value=$INSTANCE_ID \\"
+echo "    --start-time \$(date -u -d '-2 hours' +%Y-%m-%dT%H:%M:%SZ) --end-time \$(date -u +%Y-%m-%dT%H:%M:%SZ) \\"
+echo "    --period 300 --statistics Average"
 echo "teardown: infra/aws-down.sh"
