@@ -208,3 +208,21 @@ def test_backtest_cli_until_drops_rows(tmp_path, monkeypatch):
     bt.main([src, "--name", "t", "--until", "2026-11-24T09:00:00Z", "--window", "24", "--step", "60", "--warmup", "6"])
     s = json.load(open(tmp_path / "t-w24.json"))
     assert s["last_origin"] <= "2026-11-24T09:00:00Z" and s["origins"] >= 1
+
+
+def test_backtest_index_keeps_hand_written_notes(tmp_path, monkeypatch):
+    import json
+
+    import forecasting.backtest as bt
+    out, index = tmp_path / "bt", tmp_path / "backtest.md"
+    out.mkdir()
+    monkeypatch.setattr(bt, "OUT_DIR", str(out))
+    monkeypatch.setattr(bt, "INDEX", str(index))
+    json.dump({"dataset": "d", "window_hours": 72, "origins": 1, "models": {"arima": 1}, "horizons": {"1h": {
+        "n": 1, "mape_mean": 1.0, "mape_median": 1.0, "n_with_baseline": 1, "mape_mean_where_baseline": 1.0,
+        "baseline_mean": 2.0}}}, open(out / "d-w72.json", "w"))
+    bt.write_index()
+    index.write_text(index.read_text() + "\n" + bt.NOTES_MARKER + "\n## Live run\nkeep me\n")
+    bt.write_index()
+    text = index.read_text()
+    assert "| d | 72 h |" in text and text.count("keep me") == 1 and text.count(bt.NOTES_MARKER) == 1

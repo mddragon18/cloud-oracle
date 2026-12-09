@@ -30,6 +30,8 @@ HORIZONS_H = (1, 6, 24)
 BUCKET = "15min"  # forecast() steps; --step only sets how often a forecast is made
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(HERE, "results", "backtest")
+INDEX = os.path.join(HERE, "results", "backtest.md")
+NOTES_MARKER = "<!-- notes: written by hand, kept when the table is rebuilt -->"
 
 
 def load(paths):
@@ -129,7 +131,7 @@ def chart(res, path, title, horizons=HORIZONS_H):
 
 
 def write_index():
-    """results/backtest.md: one table over every saved summary."""
+    """results/backtest.md: one table over every saved summary, then any hand-written notes below NOTES_MARKER."""
     lines = ["# Walk-forward backtest (sliding window)", "",
              "Each origin: `forecast()` sees only the rows before it, trimmed to the window, and is scored on",
              "what came next. Baseline columns are \"same time yesterday\" on the same origins (they need a",
@@ -150,8 +152,14 @@ def write_index():
                   if v["n_with_baseline"] else "n/a")
             lines.append(f"| {s['dataset']} | {s['window_hours']:g} h | {s['origins']} | {h} | "
                          f"{v['mape_mean']:.2f} ({v['mape_median']:.2f}) | {vs} | {models} |")
-    with open(os.path.join(HERE, "results", "backtest.md"), "w") as fh:
-        fh.write("\n".join(lines) + "\n")
+    notes = ""
+    if os.path.exists(INDEX):
+        with open(INDEX) as fh:
+            old = fh.read()
+        if NOTES_MARKER in old:
+            notes = "\n" + NOTES_MARKER + old.split(NOTES_MARKER, 1)[1]
+    with open(INDEX, "w") as fh:
+        fh.write("\n".join(lines) + "\n" + notes)
 
 
 def main(argv=None):

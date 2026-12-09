@@ -98,7 +98,15 @@ def main(step_minutes=15):
     fig.tight_layout()
     fig.savefig(os.path.join(results_dir, "forecast_vs_actual.png"), dpi=120)
     table = "\n".join(lines) + "\n"
-    with open(os.path.join(results_dir, "accuracy.md"), "w") as f:
+    from forecasting.backtest import NOTES_MARKER  # hand-written sections below it survive a rebuild
+    path_md = os.path.join(results_dir, "accuracy.md")
+    notes = ""
+    if os.path.exists(path_md):
+        with open(path_md) as f:
+            old = f.read()
+        if NOTES_MARKER in old:
+            notes = "\n" + NOTES_MARKER + old.split(NOTES_MARKER, 1)[1]
+    with open(path_md, "w") as f:
         f.write("# Forecast accuracy (held-out last day, 15-min steps)\n\n"
                 "Reproduce: `python -m forecasting.loaders wikipedia` (rows for real traces need their\n"
                 "csv in data/, which is gitignored), then `python -m forecasting.evaluate`.\n\n"
@@ -116,6 +124,7 @@ def main(step_minutes=15):
             if md:
                 f.write(f"\n### {os.path.basename(path)}\n\n" + md)
                 print(md)
+        f.write(notes)
     print(table)
 
 
