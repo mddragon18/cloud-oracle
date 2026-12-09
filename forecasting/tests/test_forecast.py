@@ -238,6 +238,7 @@ def test_harmonics_sweep_restores_the_model_and_scores_arima_origins_only():
     real_fit, real_k = f._fit_predict, f.FOURIER_K
     out = sweep(generate("cycle", days=3).head(int(2.2 * 1440)), ks=(3, 6), step=120, warmup=48)
     assert f._fit_predict is real_fit and f.FOURIER_K == real_k  # read-only: nothing left changed
+    assert f._seasonal_naive.__name__ == "_seasonal_naive"  # the candidate is switched back on
     assert set(out) == {"3", "6"} and out["3"]["origins"] >= 1 and out["3"]["fits"] >= 2
     assert out["3"]["1h"]["n"] >= 1 and out["3"]["seconds_per_fit"] > 0
 
@@ -293,3 +294,23 @@ def test_best_ignores_missing_candidates_and_breaks_ties_to_the_first():
     b = ([], {"mape_pct": 5.0}, "seasonal-naive")
     assert f._best([a, b])[2] == "arima" and f._best([None, b])[2] == "seasonal-naive"
     assert f._best([([], {"mape_pct": None}, "x"), b])[2] == "seasonal-naive" and f._best([None]) is None
+
+
+def test_harmonics_sweep_counts_fits_that_crash():
+    import numpy as np
+    import forecasting.forecast as f
+    from forecasting.experiments.harmonics_sweep import sweep
+    from forecasting.synthetic import generate
+    real = f._fit_predict
+
+    def crashing(y, steps, period, daily=True):
+        if daily and f.FOURIER_K == 6:
+            raise np.linalg.LinAlgError("LU decomposition error.")
+        return real(y, steps, period, daily)
+    f._fit_predict = crashing
+    try:
+        out = sweep(generate("cycle", days=3).head(int(2.2 * 1440)), ks=(3, 6), step=120, warmup=48)
+    finally:
+        f._fit_predict = real
+    assert out["3"]["failed_fits"] == 0 and out["6"]["failed_fits"] == out["6"]["fits"] > 0
+    assert out["6"]["origins"] == 0  # every arima origin fell back, so none is scored as arima

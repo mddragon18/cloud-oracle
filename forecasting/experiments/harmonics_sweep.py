@@ -1,6 +1,6 @@
 """Read-only sweep: how many daily Fourier terms (K) should the full-ARIMA path use?
 
-For each K, a walk-forward backtest (forecasting.backtest.run) at window 72 h, step 30 min, scored only on
+Measures the ARIMA path alone (the seasonal-naive candidate is switched off for the run). For each K, a walk-forward backtest (forecasting.backtest.run) at window 72 h, step 30 min, scored only on
 the origins that took the full `arima` path (2 days or more of stretch). The default warmup of 48 h starts
 the origins where that path becomes possible. forecast.py itself is not changed: K is set on the module for
 the run. Each fit is timed; set OPENBLAS_NUM_THREADS=1 (as on Lambda) for comparable timings.
@@ -36,25 +36,31 @@ def data(path, until=None):
 
 def sweep(df, ks=KS, window=72, step=30, warmup=48):
     """-> {K: {"fits", "seconds_per_fit", "<h>h": {"n", "mape", "baseline"}}} on full-arima origins only."""
-    real_fit, real_k = fc._fit_predict, fc.FOURIER_K
+    real_fit, real_k, real_sn = fc._fit_predict, fc.FOURIER_K, fc._seasonal_naive
     out = {}
     for k in ks:
-        timings = []
+        timings, failed = [], []
 
         def timed(y, steps, period, daily=True):
+            import numpy as np
             t0 = time.perf_counter()
             try:
                 return real_fit(y, steps, period, daily)
+            except (np.linalg.LinAlgError, ValueError) as e:  # a fit that crashes counts as rejected, not as a crash
+                failed.append(type(e).__name__)
+                nan = np.full(steps, np.nan)
+                return nan, nan, nan  # the divergence guard turns this into a fallback, as a NaN fit would
             finally:
                 if daily:
                     timings.append(time.perf_counter() - t0)
-        fc._fit_predict, fc.FOURIER_K = timed, k
+        # ARIMA alone: with the seasonal-naive candidate on, origins it wins would drop out of the arima rows
+        fc._fit_predict, fc.FOURIER_K, fc._seasonal_naive = timed, k, lambda *a, **kw: None
         try:
             res = run(df, window, step, warmup)
         finally:
-            fc._fit_predict, fc.FOURIER_K = real_fit, real_k
+            fc._fit_predict, fc.FOURIER_K, fc._seasonal_naive = real_fit, real_k, real_sn
         res = res[res["model"] == "arima"]
-        row = {"origins": int(len(res)), "fits": len(timings),
+        row = {"origins": int(len(res)), "fits": len(timings), "failed_fits": len(failed),
                "seconds_per_fit": round(sum(timings) / len(timings), 3) if timings else None}
         for h in HORIZONS_H:
             both = res[[f"mape_{h}h", f"baseline_{h}h"]].dropna()
@@ -70,8 +76,8 @@ def table():
              "Walk-forward, window 72 h, origin every 30 min, scored only on origins that took the full `arima`",
              "path. MAPE % of the forecast vs same time yesterday on the same origins (n). Seconds per fit with",
              "one BLAS thread, as on Lambda. Reproduce with `forecasting/experiments/harmonics_sweep.py`.", "",
-             "| dataset | K | origins | 1 h: model vs baseline (n) | 6 h | 24 h | s per fit |",
-             "|---|---|---|---|---|---|---|"]
+             "| dataset | K | origins | 1 h: model vs baseline (n) | 6 h | 24 h | s per fit | failed fits |",
+             "|---|---|---|---|---|---|---|---|"]
     for f in sorted(glob.glob(os.path.join(OUT_DIR, "*.json"))):
         s = json.load(open(f))
         for k, r in s["k"].items():
@@ -79,7 +85,7 @@ def table():
             for h in HORIZONS_H:
                 v = r[f"{h}h"]
                 cells.append(f"{v['mape']:.2f} vs {v['baseline']:.2f} ({v['n']})" if v["n"] else "n/a")
-            lines.append(f"| {s['dataset']} | {k} | {r['origins']} | " + " | ".join(cells) + f" | {r['seconds_per_fit']} |")
+            lines.append(f"| {s['dataset']} | {k} | {r['origins']} | " + " | ".join(cells) + f" | {r['seconds_per_fit']} | {r.get('failed_fits', 0)} of {r['fits']} |")
     with open(os.path.join(HERE, "results", "harmonics_sweep.md"), "w") as fh:
         fh.write("\n".join(lines) + "\n")
     print("\n".join(lines))
