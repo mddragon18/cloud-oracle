@@ -66,3 +66,18 @@ has none (Member 3's open item, still present).
 
 Same-time-yesterday on this load is about 0.3% MAPE (walk-forward backtest, `backtest.md`), so this 8.19%
 self-check is well behind the baseline here.
+
+## 2026-12-10: production path after the seasonal-naive candidate
+
+Same run as above (`pipeline.run_once()`, local source, `REPLAY_MODE=1`, 72 h window, CSV cut at
+2026-11-27T01:57:00Z, 12,993 rows), with the seasonal-naive candidate:
+
+| what | before (2026-12-09) | after |
+|---|---|---|
+| model label | `arima` | `seasonal-naive` |
+| MAPE (held-out last day) | 8.19% | 0.36% (RMSE 0.58) |
+| confidence | normal | normal |
+| forecast peak, next 24 h | 132 req/min (low 52) | 117 req/min (low 58) |
+| forecast `exhaustion_at` | none | none |
+| plan | scale out, 2 x t3.micro, $0.54/day | scale out, 2 x t3.micro, $0.54/day |
+| plan `exhaustion_at` | 2027-05-28T21:05Z | none |
