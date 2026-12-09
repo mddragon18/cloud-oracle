@@ -9,6 +9,8 @@ just before it), every number here is scored on data the forecast had not seen.
 
     python -m forecasting.backtest data/wikipedia.csv --window 72 --step 15 --warmup 72
     python -m forecasting.backtest data/aws-s3-nov7 --name aws-nov7 --warmup 6
+    python -m forecasting.backtest data/aws-run-2026-11-24-3day.csv --name aws-nov24 \
+        --until 2026-11-27T01:57:00Z --window 72 --step 30 --warmup 6
 
 Writes forecasting/results/backtest/<name>-w<window>.csv/.png/.json and rebuilds
 forecasting/results/backtest.md from every .json there.
@@ -38,6 +40,18 @@ def load(paths):
         files += glob.glob(os.path.join(p, "**", "*.csv"), recursive=True) if os.path.isdir(p) else [p]
     df = pd.concat(pd.read_csv(f) for f in files).drop_duplicates()
     return df.sort_values(["timestamp", "instance_id"]).reset_index(drop=True)
+
+
+def trim(df, until=None, drop_idle=False):
+    """Rows up to `until` (ISO, inclusive), then, with drop_idle, without the trailing minutes whose
+    summed requests_per_min is 0 (a load generator that stopped leaves an idle tail)."""
+    if until:
+        df = df[pd.to_datetime(df["timestamp"], utc=True) <= pd.Timestamp(until)]
+    if drop_idle and len(df):
+        per_minute = df.groupby("timestamp")["requests_per_min"].sum().sort_index()
+        busy = per_minute[per_minute > 0]
+        df = df[df["timestamp"] <= busy.index[-1]] if len(busy) else df.iloc[0:0]
+    return df.reset_index(drop=True)
 
 
 def run(df, window, step_minutes=15, warmup_hours=6.0, horizons=HORIZONS_H):
@@ -148,11 +162,17 @@ def main(argv=None):
     p.add_argument("--step", type=int, default=15, help="minutes between origins")
     p.add_argument("--warmup", type=float, default=6.0,
                    help="hours of data before the first origin; use the largest window when comparing windows")
+    p.add_argument("--until", help="ISO timestamp; rows after it are dropped (e.g. an idle tail after the load stopped)")
+    p.add_argument("--drop-idle", action="store_true",
+                   help="drop the trailing minutes where the summed requests_per_min is 0")
     a = p.parse_args(argv)
     from forecasting.forecast import window_hours
     window = a.window or window_hours()
     name = a.name or os.path.splitext(os.path.basename(a.data[0].rstrip("/\\")))[0]
-    res = run(load(a.data), window, a.step, a.warmup)
+    df = trim(load(a.data), a.until, a.drop_idle)
+    if df.empty:
+        raise SystemExit("no rows left after --until / --drop-idle")
+    res = run(df, window, a.step, a.warmup)
     if res.empty:
         raise SystemExit("no origins: data shorter than --warmup plus one step")
     os.makedirs(OUT_DIR, exist_ok=True)
