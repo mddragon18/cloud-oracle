@@ -6,10 +6,12 @@ stretch (a gap over GAP_MINUTES starts a new one), with the cluster total scaled
 for servers that stopped reporting. Keep the window above 48 h: the daily model
 needs 2 days, so a 48 h window never reaches it. On that stretch:
 - >= 2 days: ARIMA with daily Fourier terms on 15-minute load (1 day to train +
-  1 held-out day for accuracy).
+  1 held-out day for accuracy), against "seasonal-naive" (same time yesterday)
+  scored on the same held-out day; the lower held-out MAPE wins.
 - >= 6 h: "arima-short", ARIMA with no daily cycle and no trend (both need more
   history than this; a trend term ran away to 1,119 rpm on the Nov-7 run).
   Accuracy is scored on the last 3 h, and `accuracy.holdout_minutes` says so.
+  From 27 h, seasonal-naive is also scored on those 3 h and the lower one wins.
 - shorter: a flat recent average that needs only the stdlib, so callers without
   pandas/statsmodels (capacity, service tests on the 2-row sample) keep working.
 """
@@ -128,7 +130,12 @@ def forecast(metrics, horizon_minutes=1440, step_minutes=15, cpu_threshold_pct=7
     span = (points[-1][0] - points[0][0]).total_seconds() / 60
     fitted = None
     if span >= MIN_SHORT_MINUTES:
-        fitted = _arima(points, horizon_minutes, step_minutes, daily=span >= MIN_HISTORY_MINUTES)
+        daily = span >= MIN_HISTORY_MINUTES
+        candidates = [_arima(points, horizon_minutes, step_minutes, daily=daily)]
+        if span >= 1440 + (1440 if daily else SHORT_HOLDOUT_MINUTES):  # a day to look back on + the scored span
+            candidates.append(_seasonal_naive(points, horizon_minutes, step_minutes,
+                                              1440 if daily else SHORT_HOLDOUT_MINUTES))
+        fitted = _best(candidates)
     series, accuracy, model = fitted or _naive(points, horizon_minutes, step_minutes)
 
     exhaustion_at = next((s["timestamp"] for s in series if s["cpu_pct"] >= cpu_threshold_pct), None)
@@ -169,6 +176,14 @@ def _naive(points, horizon_minutes, step_minutes):
     series = [_row(last + timedelta(minutes=step * step_minutes), rpm, cpu, mem, rpm - band, rpm + band)
               for step in range(1, horizon_minutes // step_minutes + 1)]
     return series, {"mape_pct": None, "rmse": None}, "naive"
+
+
+def _best(candidates):
+    """The candidate with the lowest held-out MAPE (all scored on the same held-out span); earlier ones win ties.
+    None candidates (a diverged fit) and ones with no MAPE are only used when nothing else is left."""
+    ok = [c for c in candidates if c is not None]
+    scored = [c for c in ok if c[1]["mape_pct"] is not None]
+    return min(scored, key=lambda c: c[1]["mape_pct"]) if scored else (ok[0] if ok else None)
 
 
 # ---- ARIMA path (pandas/statsmodels imported lazily) ----
@@ -226,6 +241,37 @@ def holdout(points, step_minutes=15, holdout_minutes=1440, daily=True):
     return actual, pred, errors(actual.to_numpy(), pred)
 
 
+def _load_lines(df):
+    """CPU/mem follow load: least-squares lines learned from history."""
+    import numpy as np
+    return np.polyfit(df["rpm"], df["cpu"], 1), np.polyfit(df["rpm"], df["mem"], 1)
+
+
+def _seasonal_naive(points, horizon_minutes, step_minutes, held_minutes=1440):
+    """"Same time yesterday": the forecast for t+h is the value at t+h-24h on the 15-minute grid.
+    Scored on the last `held_minutes` (predicted from the day before them), the same span ARIMA holds out;
+    the 80% band is the 10th-90th percentile of those held-out residuals. None if the stretch is too short."""
+    import numpy as np
+    df = _frame(points, step_minutes)
+    period, n = 1440 // step_minutes, held_minutes // step_minutes
+    y = df["rpm"].to_numpy()
+    if len(y) < period + n:
+        return None
+    actual, pred = y[-n:], y[-n - period:-period]
+    err = errors(actual, pred)
+    lo_r, hi_r = np.percentile(actual - pred, [10, 90])
+    (cpu_a, cpu_b), (mem_a, mem_b) = _load_lines(df)
+    last = df.index[-1].to_pydatetime()
+    series = []
+    for i in range(horizon_minutes // step_minutes):
+        m = y[len(y) - period + i % period]  # past 24 h ahead, the forecast repeats yesterday again
+        series.append(_row(last + timedelta(minutes=(i + 1) * step_minutes), m,
+                           cpu_a * m + cpu_b, mem_a * m + mem_b, m + lo_r, m + hi_r))
+    accuracy = {"mape_pct": None if err["mape_pct"] is None else round(err["mape_pct"], 2),
+                "rmse": round(err["rmse"], 2), "holdout_minutes": held_minutes}
+    return series, accuracy, "seasonal-naive"
+
+
 def _arima(points, horizon_minutes, step_minutes, daily=True):
     import numpy as np
     held = 1440 if daily else SHORT_HOLDOUT_MINUTES
@@ -239,9 +285,7 @@ def _arima(points, horizon_minutes, step_minutes, daily=True):
     if not (np.isfinite(mean).all() and np.isfinite(upper).all()
             and max(mean.max(), upper.max()) <= 3 * df["rpm"].max()):
         return None
-    # CPU/mem follow load: least-squares line learned from history
-    cpu_a, cpu_b = np.polyfit(df["rpm"], df["cpu"], 1)
-    mem_a, mem_b = np.polyfit(df["rpm"], df["mem"], 1)
+    (cpu_a, cpu_b), (mem_a, mem_b) = _load_lines(df)
     last = df.index[-1].to_pydatetime()
     series = [_row(last + timedelta(minutes=(i + 1) * step_minutes), m,
                    cpu_a * m + cpu_b, mem_a * m + mem_b, lo, hi)

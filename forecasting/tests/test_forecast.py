@@ -124,9 +124,12 @@ def test_diverged_fit_falls_back():
     f._fit_predict = lambda y, steps, period, daily=True: (np.full(steps, 1.1e6), np.zeros(steps), np.zeros(steps))
     try:
         r = forecast(generate("steady", days=3))
+        short = forecast(generate("steady", days=1).head(20 * 60))  # under 27 h: no day to look back on
     finally:
         f._fit_predict = real
-    assert r["model"] == "naive" and max(s["requests_per_min"] for s in r["series"]) < 1000, r["model"]
+    # the guard still rejects the diverged ARIMA; with a day to look back on, seasonal-naive takes over
+    assert r["model"] == "seasonal-naive" and max(s["requests_per_min"] for s in r["series"]) < 1000, r["model"]
+    assert short["model"] == "naive" and max(s["requests_per_min"] for s in short["series"]) < 1000, short["model"]
 
 
 def test_backtest():
@@ -226,3 +229,67 @@ def test_backtest_index_keeps_hand_written_notes(tmp_path, monkeypatch):
     bt.write_index()
     text = index.read_text()
     assert "| d | 72 h |" in text and text.count("keep me") == 1 and text.count(bt.NOTES_MARKER) == 1
+
+
+def test_harmonics_sweep_restores_the_model_and_scores_arima_origins_only():
+    import forecasting.forecast as f
+    from forecasting.experiments.harmonics_sweep import sweep
+    from forecasting.synthetic import generate
+    real_fit, real_k = f._fit_predict, f.FOURIER_K
+    out = sweep(generate("cycle", days=3).head(int(2.2 * 1440)), ks=(3, 6), step=120, warmup=48)
+    assert f._fit_predict is real_fit and f.FOURIER_K == real_k  # read-only: nothing left changed
+    assert set(out) == {"3", "6"} and out["3"]["origins"] >= 1 and out["3"]["fits"] >= 2
+    assert out["3"]["1h"]["n"] >= 1 and out["3"]["seconds_per_fit"] > 0
+
+
+def _step_load(days, day_rpm=117, night_rpm=58, start="2026-11-24T00:00:00Z"):
+    """Three replicas on a repeating two-level day/night step, like the Nov 24-27 AWS run."""
+    import pandas as pd
+    t = pd.date_range(start, periods=int(days * 1440), freq="1min", tz="UTC")
+    rows = []
+    for ts in t:
+        total = day_rpm if 2 <= ts.hour < 14 else night_rpm
+        for i in range(3):
+            rows.append({"timestamp": ts.strftime("%Y-%m-%dT%H:%M:%SZ"), "instance_id": f"i-{i}",
+                         "instance_type": "t3.micro", "workload_pattern": "steady", "requests_per_min": total / 3,
+                         "avg_latency_ms": 20, "p95_latency_ms": 40, "cpu_pct": 4 + total / 30, "mem_pct": 75,
+                         "net_in_kb": 1, "net_out_kb": 1, "disk_used_gb": 3})
+    return rows
+
+
+def test_seasonal_naive_wins_a_repeating_step_and_reports_its_band():
+    r = forecast(_step_load(3))
+    assert r["model"] == "seasonal-naive" and r["accuracy"]["holdout_minutes"] == 1440
+    assert r["accuracy"]["mape_pct"] < 1  # yesterday repeats exactly
+    assert all(s["lower"] <= s["requests_per_min"] <= s["upper"] for s in r["series"])
+    assert {s["requests_per_min"] for s in r["series"]} == {117, 58}  # the step, not a smoothed curve
+
+
+def test_selection_takes_the_lower_held_out_mape_on_the_same_day():
+    import forecasting.forecast as f
+    from forecasting.synthetic import generate
+    rows = generate("cycle", days=3).to_dict("records")
+    points = f.latest_stretch(rows, 72)
+    a = f._arima(points, 1440, 15, daily=True)
+    s = f._seasonal_naive(points, 1440, 15, 1440)
+    assert a[1]["holdout_minutes"] == s[1]["holdout_minutes"] == 1440
+    best = a if a[1]["mape_pct"] <= s[1]["mape_pct"] else s
+    r = forecast(rows)
+    assert r["model"] == best[2] and r["accuracy"] == best[1]
+
+
+def test_short_stretch_scores_seasonal_naive_on_three_hours_from_27_h():
+    import forecasting.forecast as f
+    rows = _step_load(1.25)  # 30 h: arima-short range, past the 27 h needed for a 3 h look-back score
+    r = forecast(rows)
+    assert r["model"] == "seasonal-naive" and r["accuracy"]["holdout_minutes"] == f.SHORT_HOLDOUT_MINUTES
+    under = forecast(_step_load(1.0))  # 24 h: no room for seasonal-naive's 3 h score
+    assert under["model"] == "arima-short"
+
+
+def test_best_ignores_missing_candidates_and_breaks_ties_to_the_first():
+    import forecasting.forecast as f
+    a = ([], {"mape_pct": 5.0}, "arima")
+    b = ([], {"mape_pct": 5.0}, "seasonal-naive")
+    assert f._best([a, b])[2] == "arima" and f._best([None, b])[2] == "seasonal-naive"
+    assert f._best([([], {"mape_pct": None}, "x"), b])[2] == "seasonal-naive" and f._best([None]) is None
