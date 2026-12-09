@@ -1,0 +1,114 @@
+{
+  "dataset": "synthetic-growth",
+  "source": "synthetic:growth",
+  "until": null,
+  "k": {
+    "3": {
+      "origins": 95,
+      "fits": 190,
+      "failed_fits": 0,
+      "seconds_per_fit": 0.492,
+      "1h": {
+        "n": 94,
+        "mape": 1.0,
+        "baseline": 16.9
+      },
+      "6h": {
+        "n": 84,
+        "mape": 0.97,
+        "baseline": 16.9
+      },
+      "24h": {
+        "n": 48,
+        "mape": 0.95,
+        "baseline": 16.89
+      }
+    },
+    "4": {
+      "origins": 95,
+      "fits": 190,
+      "failed_fits": 0,
+      "seconds_per_fit": 0.632,
+      "1h": {
+        "n": 94,
+        "mape": 1.0,
+        "baseline": 16.9
+      },
+      "6h": {
+        "n": 84,
+        "mape": 0.97,
+        "baseline": 16.9
+      },
+      "24h": {
+        "n": 48,
+        "mape": 0.96,
+        "baseline": 16.89
+      }
+    },
+    "6": {
+      "origins": 95,
+      "fits": 190,
+      "failed_fits": 0,
+      "seconds_per_fit": 0.716,
+      "1h": {
+        "n": 94,
+        "mape": 1.05,
+        "baseline": 16.9
+      },
+      "6h": {
+        "n": 84,
+        "mape": 1.01,
+        "baseline": 16.9
+      },
+      "24h": {
+        "n": 48,
+        "mape": 1.0,
+        "baseline": 16.89
+      }
+    },
+    "8": {
+      "origins": 95,
+      "fits": 190,
+      "failed_fits": 0,
+      "seconds_per_fit": 0.956,
+      "1h": {
+        "n": 94,
+        "mape": 1.05,
+        "baseline": 16.9
+      },
+      "6h": {
+        "n": 84,
+        "mape": 1.02,
+        "baseline": 16.9
+      },
+      "24h": {
+        "n": 48,
+        "mape": 1.02,
+        "baseline": 16.89
+      }
+    },
+    "12": {
+      "origins": 95,
+      "fits": 190,
+      "failed_fits": 0,
+      "seconds_per_fit": 1.222,
+      "1h": {
+        "n": 94,
+        "mape": 1.06,
+        "baseline": 16.9
+      },
+      "6h": {
+        "n": 84,
+        "mape": 1.03,
+        "baseline": 16.9
+      },
+      "24h": {
+        "n": 48,
+        "mape": 1.02,
+        "baseline": 16.89
+      }
+    }
+  },
+  "wall_seconds": 804.9,
+  "blas_threads": "1"
+}
