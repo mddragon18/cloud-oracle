@@ -41,7 +41,7 @@ def sweep(df, ks=KS, window=72, step=30, warmup=48):
     for k in ks:
         timings, failed = [], []
 
-        def timed(y, steps, period, daily=True):
+        def timed(y, steps, period, daily=True, timings=timings, failed=failed):
             import numpy as np
             t0 = time.perf_counter()
             try:
@@ -60,11 +60,11 @@ def sweep(df, ks=KS, window=72, step=30, warmup=48):
         finally:
             fc._fit_predict, fc.FOURIER_K, fc._seasonal_naive = real_fit, real_k, real_sn
         res = res[res["model"] == "arima"]
-        row = {"origins": int(len(res)), "fits": len(timings), "failed_fits": len(failed),
+        row = {"origins": len(res), "fits": len(timings), "failed_fits": len(failed),
                "seconds_per_fit": round(sum(timings) / len(timings), 3) if timings else None}
         for h in HORIZONS_H:
             both = res[[f"mape_{h}h", f"baseline_{h}h"]].dropna()
-            row[f"{h}h"] = {"n": int(len(both)),
+            row[f"{h}h"] = {"n": len(both),
                             "mape": round(float(both[f"mape_{h}h"].mean()), 2) if len(both) else None,
                             "baseline": round(float(both[f"baseline_{h}h"].mean()), 2) if len(both) else None}
         out[str(k)] = row
@@ -79,7 +79,8 @@ def table():
              "| dataset | K | origins | 1 h: model vs baseline (n) | 6 h | 24 h | s per fit | failed fits |",
              "|---|---|---|---|---|---|---|---|"]
     for f in sorted(glob.glob(os.path.join(OUT_DIR, "*.json"))):
-        s = json.load(open(f))
+        with open(f) as fh:
+            s = json.load(fh)
         for k, r in s["k"].items():
             cells = []
             for h in HORIZONS_H:
