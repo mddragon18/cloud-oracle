@@ -264,7 +264,11 @@ def main():
             c2, src, quality = get("forecast", base, None, embedded)
             c3, _ = get("plan", base, None, embedded)
     except ApiError as e:
-        st.error(f"{e}. Check the URL or turn on Offline mode under Connection.")
+        if "no data yet" in str(e):  # an empty or all-idle window is a normal state, not a failure
+            st.info("No data yet: the forecast window has no metrics with traffic. "
+                    "Panels fill in after the next pipeline run with real data.")
+        else:
+            st.error(f"{e}. Check the URL or turn on Offline mode under Connection.")
         st.stop()
 
     try:

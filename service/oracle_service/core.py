@@ -76,8 +76,12 @@ def forecast_accuracy(days: float = 7) -> dict:
     generated_at + 1 h, 6 h and 24 h against the actual cluster total at that minute (same per-minute
     aggregation as recent_metrics). Error is absolute %, None while the actual isn't in the metrics yet."""
     cfg = config.load()
+    hours = days * 24 + max(HORIZONS_H)
+    source = get_source(cfg)
+    if getattr(source, "window_hours", None) is not None:  # S3 reads only the forecast window; scoring needs more
+        source.window_hours = max(source.window_hours, hours)
     try:
-        rows = engine.aggregate(get_source(cfg).get_rows(days * 24 + max(HORIZONS_H)), "per_minute_total")
+        rows = engine.aggregate(source.get_rows(hours), "per_minute_total")
     except NoMetricsError:
         rows = []
     actual = {parse_ts(r["timestamp"]): r["requests_per_min"] for r in rows}

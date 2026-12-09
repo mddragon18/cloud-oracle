@@ -29,6 +29,10 @@ FOURIER_K = 3  # harmonics of the daily cycle; 3 fits a day/night shape without 
 DEFAULT_WINDOW_HOURS = 72  # 2 days to train the daily model + 1 held-out day
 
 
+class NoDataError(ValueError):
+    """The window has nothing to forecast from: no rows, or only idle minutes (0 requests)."""
+
+
 def window_hours():
     """The sliding window, shared with service/ through the FORECAST_WINDOW_HOURS env var."""
     return float(os.environ.get("FORECAST_WINDOW_HOURS", DEFAULT_WINDOW_HOURS))
@@ -118,7 +122,9 @@ def forecast(metrics, horizon_minutes=1440, step_minutes=15, cpu_threshold_pct=7
     window = window or window_hours()
     points = latest_stretch(metrics, window)
     if len(points) < 2:
-        raise ValueError("need at least 2 C1 timestamps in the latest stretch")
+        raise NoDataError("no data yet: need at least 2 C1 timestamps in the latest stretch")
+    if not any(p[1] for p in points):
+        raise NoDataError("no data yet: every minute in the window is idle (0 requests)")
     span = (points[-1][0] - points[0][0]).total_seconds() / 60
     fitted = None
     if span >= MIN_SHORT_MINUTES:

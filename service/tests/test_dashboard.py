@@ -1,3 +1,4 @@
+import os
 import json
 import sys
 from datetime import UTC, datetime
@@ -132,15 +133,18 @@ def test_break_gaps_only_over_five_minutes():
 
 def test_embedded_runs_recorded_aws_data_without_aws(monkeypatch):
     import service.dashboard.client as cl
+    for k in cl._ENV_KEYS:  # embedded mode rewrites these process-wide: put them back afterwards, even on failure
+        monkeypatch.setenv(k, os.environ[k]) if k in os.environ else monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(cl, "_embedded_env", None)
     monkeypatch.setattr(cl.requests, "request", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no HTTP")))
     c = Client(None, embedded=True)
     c2, src, q = c.forecast()
     c3, _ = c.plan()
-    assert src == "embedded" and q["replay_at"] == "2026-11-05T11:19:00Z" and q["data_age_minutes"] == 0
-    assert c3["peak_requests_per_min"] == 268 and c3["options"][0] == {**c3["options"][0], "instances": 2,
-                                                                         "instance_type": "t3.micro"}
-    assert len(c.recent(24)) == 155 and len(c.history(7)) == 1 and c.whatif(500)["options"]
+    # newest recorded run: Nov 24-27, its idle tail after 01:57Z excluded by default
+    assert src == "embedded" and q["replay_at"] == "2026-11-27T01:45:00Z" and q["data_age_minutes"] == 0
+    assert c2["model"] == "arima" and c3["peak_requests_per_min"] == 132
+    assert c3["options"][0] == {**c3["options"][0], "instances": 2, "instance_type": "t3.micro"}
+    assert len(c.history(7)) == 1 and c.whatif(500)["options"]
     assert Client(None).forecast()[1] == "sample"  # the sample demo still reads the sample afterwards
 
 

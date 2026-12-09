@@ -53,7 +53,7 @@ def finish(rows: list[dict], since_hours: float) -> list[dict]:
         cutoff = parse_ts(rows[-1]["timestamp"]) - timedelta(hours=since_hours)
         rows = [r for r in rows if parse_ts(r["timestamp"]) >= cutoff]
     if len(rows) < 2:
-        raise NoMetricsError(f"need at least 2 C1 rows, got {len(rows)}")
+        raise NoMetricsError(f"no data yet: need at least 2 C1 rows, got {len(rows)}")
     return rows
 
 
@@ -69,7 +69,7 @@ class LocalSource:
     def get_rows(self, since_hours: float) -> list[dict]:
         files = sorted(self.directory.glob("*.csv"))
         if not files:
-            raise NoMetricsError(f"no CSV files in {self.directory} (run service/scripts/pull_local_metrics.sh)")
+            raise NoMetricsError(f"no data yet: no CSV files in {self.directory} (run service/scripts/pull_local_metrics.sh)")
         return finish([r for f in files for r in parse_csv(f.read_text())], since_hours)
 
 
@@ -79,10 +79,13 @@ class S3Source:
     Recent = newer than the newest file minus window_hours + 1 h (measured from the newest file, not the
     wall clock, so replay on old data still works). window_hours None reads everything."""
 
-    def __init__(self, bucket: str, region: str, client=None, window_hours: float | None = None):
+    def __init__(self, bucket: str, region: str, client=None, window_hours: float | None = None, live: bool = False):
+        """live=True (REPLAY_MODE off): the window also ends at the wall clock, so recorded runs kept in the bucket
+        (replay data, weeks old) can never enter a live forecast; with no fresh rows the source has no data yet."""
         if not bucket:
             raise ValueError("METRICS_BUCKET is not set")
-        self.bucket, self.region, self._client, self.window_hours = bucket, region, client, window_hours
+        self.bucket, self.region, self._client = bucket, region, client
+        self.window_hours, self.live = window_hours, live
 
     @staticmethod
     def file_time(obj: dict) -> datetime:
@@ -112,10 +115,12 @@ class S3Source:
                 if len(parts) == 3 and parts[2].endswith(".csv"):
                     files.append((obj["Key"], self.file_time(obj)))
         if not files:
-            raise NoMetricsError(f"no metrics/<instance>/*.csv objects in s3://{self.bucket}")
-        keys = [k for k, _ in files]
+            raise NoMetricsError(f"no data yet: no metrics/<instance>/*.csv objects in s3://{self.bucket}")
+        keys, cutoff = [k for k, _ in files], None
         if self.window_hours is not None:
             cutoff = max(t for _, t in files) - timedelta(hours=self.window_hours + 1)
+            if self.live:
+                cutoff = max(cutoff, datetime.now(UTC) - timedelta(hours=self.window_hours + 1))
             keys = [k for k, t in files if t > cutoff]
         log.warning(json.dumps({"event": "s3_files", "kept": len(keys), "skipped": len(files) - len(keys),
                                 "window_hours": self.window_hours}))
@@ -127,7 +132,10 @@ class S3Source:
         # hundreds of small objects: read them in parallel or POST /plan outruns API Gateway's 30 s
         with ThreadPoolExecutor(max_workers=S3_READ_WORKERS) as pool:
             parts = list(pool.map(read, keys))  # map keeps key order, so finish() still lets newer files win
-        return finish([r for part in parts for r in part], since_hours)
+        rows = [r for part in parts for r in part]
+        if self.live and cutoff is not None:  # a cumulative file inside the window can still hold older rows
+            rows = [r for r in rows if parse_ts(r["timestamp"]) > cutoff]
+        return finish(rows, since_hours)
 
 
 def get_source(cfg: Config):
@@ -136,5 +144,6 @@ def get_source(cfg: Config):
     if cfg.source == "local":
         return LocalSource(cfg.local_metrics_dir)
     if cfg.source == "s3":
-        return S3Source(cfg.metrics_bucket, cfg.aws_region, window_hours=cfg.forecast_window_hours)
+        return S3Source(cfg.metrics_bucket, cfg.aws_region, window_hours=cfg.forecast_window_hours,
+                        live=not cfg.replay_mode)
     raise ValueError(f"unknown ORACLE_SOURCE {cfg.source!r}")

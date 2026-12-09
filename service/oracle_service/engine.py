@@ -13,6 +13,7 @@ if (_REPO / "forecasting").is_dir() and str(_REPO) not in sys.path:  # in Lambda
 
 from capacity.plan import baseline as _baseline
 from capacity.plan import plan as _plan
+from forecasting.forecast import NoDataError as _NoDataError
 from forecasting.forecast import forecast as _forecast
 
 from .schemas import validate
@@ -42,8 +43,12 @@ def aggregate(rows: list[dict], mode: str = "per_minute_total") -> list[dict]:
 
 
 def run_forecast(rows: list[dict]) -> dict:
-    """Aggregated C1 rows -> validated C2."""
-    return validate("forecast", _forecast(rows))
+    """Aggregated C1 rows -> validated C2. An empty or all-idle window raises NoMetricsError ("no data yet")."""
+    from .sources import NoMetricsError
+    try:
+        return validate("forecast", _forecast(rows))
+    except _NoDataError as e:
+        raise NoMetricsError(str(e)) from e
 
 
 def run_baseline(rows: list[dict]) -> dict:
