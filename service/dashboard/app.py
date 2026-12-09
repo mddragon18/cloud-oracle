@@ -12,6 +12,7 @@ from client import EMBEDDED_BADGE, RECORDED, ApiError, Client, api_alive
 INK, MUTED, GRID, HUE, HUE_BAND = "#17130f", "#4f4a41", "#ddd9cf", "#0f4fa8", "rgba(15,79,168,0.16)"
 BASELINE, LIMIT = "#8a8478", "#5c564c"
 ACCURACY_MD = Path(__file__).resolve().parents[2] / "forecasting" / "results" / "accuracy.md"
+BACKTEST_DIR = ACCURACY_MD.parent / "backtest"  # forecasting.backtest writes one <dataset>-w<window>.json per run
 ACCURACY_MODELS = (("arima", "ARIMA", HUE), ("lstm", "LSTM", INK), ("same-time-yesterday", "Same time yesterday", BASELINE))
 ACCURACY_CAPTION = ("Live data covers ~1 h runs, so the live forecast uses the short-history mode; "
                     "24 h accuracy is measured on Wikipedia and Azure traces.")
@@ -63,6 +64,26 @@ def low_confidence_text(n_rows: int | None, mape: float | None = None) -> str:
         return f"Low confidence: forecast error {mape:.0f}% on held-out data; numbers may be unrealistic"
     rows = f"only {n_rows} rows of history" if n_rows is not None else "little history"
     return f"Low confidence: {rows}, simple model; numbers may be unrealistic"
+
+
+def backtest_table(folder: Path = BACKTEST_DIR) -> list[dict]:
+    """Rows for the backtest panel from forecasting/results/backtest/*.json: per dataset and window, model vs
+    baseline MAPE at 1/6/24 h on the same origins (only where the baseline exists). [] if the folder is missing."""
+    import json
+    rows = []
+    for f in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            s = json.loads(f.read_text())
+            row = {"Dataset": s["dataset"], "Window": f"{s['window_hours']:g} h", "Origins": s["origins"]}
+            for h in ("1h", "6h", "24h"):
+                v = s["horizons"].get(h) or {}
+                both = v.get("n_with_baseline")
+                row[f"{h} model"] = f"{v['mape_mean_where_baseline']:.2f}" if both else "—"
+                row[f"{h} baseline"] = f"{v['baseline_mean']:.2f}" if both else "—"
+            rows.append(row)
+        except (ValueError, KeyError, TypeError):  # a malformed summary is skipped, not a crashed page
+            continue
+    return sorted(rows, key=lambda r: (r["Dataset"], float(r["Window"].split()[0])))
 
 
 def accuracy_table(path: Path = ACCURACY_MD) -> list[dict]:
@@ -385,6 +406,15 @@ def main():
             st.dataframe(pd.DataFrame([{"Dataset": r["dataset"], **{name: f"{r[key]:.2f}" if key in r else "—" for key, name, _ in ACCURACY_MODELS}}
                                        for r in accuracy]), hide_index=True, use_container_width=True)
             st.caption(ACCURACY_CAPTION)
+
+    # backtest summary: read-only view of forecasting/results/backtest/*.json, hidden if there are none
+    backtests = backtest_table()
+    if backtests:
+        st.subheader("Backtest summary")
+        with st.container(border=True):
+            st.dataframe(pd.DataFrame(backtests), hide_index=True, use_container_width=True)
+            st.caption("Walk-forward backtest: MAPE % of the forecast against same time yesterday, on the same "
+                       "origins, 1 h, 6 h and 24 h ahead. Lower is better. Details in forecasting/results/backtest.md.")
 
     # 4. options
     def cards(plan: dict):
