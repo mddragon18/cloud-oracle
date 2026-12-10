@@ -7,32 +7,32 @@
   "first_origin": "2026-10-08T00:00:00Z",
   "last_origin": "2026-10-14T23:00:00Z",
   "models": {
-    "seasonal-naive": 117,
-    "arima": 51
+    "arima+seasonal-naive": 148,
+    "arima": 20
   },
   "horizons": {
     "1h": {
       "n": 168,
-      "mape_mean": 0.99,
+      "mape_mean": 0.95,
       "mape_median": 0.85,
       "n_with_baseline": 168,
-      "mape_mean_where_baseline": 0.99,
+      "mape_mean_where_baseline": 0.95,
       "baseline_mean": 1.01
     },
     "6h": {
       "n": 163,
-      "mape_mean": 1.01,
-      "mape_median": 0.93,
+      "mape_mean": 0.85,
+      "mape_median": 0.82,
       "n_with_baseline": 163,
-      "mape_mean_where_baseline": 1.01,
+      "mape_mean_where_baseline": 0.85,
       "baseline_mean": 1.0
     },
     "24h": {
       "n": 145,
-      "mape_mean": 1.08,
-      "mape_median": 0.96,
+      "mape_mean": 0.99,
+      "mape_median": 0.93,
       "n_with_baseline": 145,
-      "mape_mean_where_baseline": 1.08,
+      "mape_mean_where_baseline": 0.99,
       "baseline_mean": 1.01
     }
   }

@@ -22,10 +22,11 @@ NEXT:
   Nov 24-27 run needs ARIMA; without it the offline fallback errors).
 - Member 3: plan exhaustion_at lands outside the 24 h forecast (2027-05-28T21:05Z on the Nov 24-27 run while the
   forecast has none).
-- Member 2 (m2-seasonal-fix, draft): seasonal-naive candidate picked by held-out MAPE. aws-nov24 72 h window
-  1 h 7.97% -> 1.03% (baseline 0.29%); production path now seasonal-naive, 0.36%, peak 117 rpm. But Wikipedia 1 h
-  gets worse, 0.87% -> 2.20%, against the "no dataset clearly worse" rule: needs a decision before merging.
-  K stays 3 (harmonics_sweep.md). aws-nov7 not re-run (S3 only).
+- Member 2 (m2-seasonal-fix, PR #43): forecast() never raises for a bad fit (crash guard); stitched candidate
+  "ARIMA for 1 h, then level-corrected seasonal-naive" picked by held-out MAPE. Before -> after, 72 h window:
+  aws-nov24 6 h 14.24 -> 3.59, 24 h 27.14 -> 6.15 (1 h unchanged at 7.97, baseline 0.29); Wikipedia 6 h 2.70 -> 1.82,
+  24 h 3.54 -> 2.13; Azure 6 h 1.06 -> 0.85, 24 h 1.17 -> 0.99; nothing worse anywhere. Production path on the
+  3-day run: arima+seasonal-naive, 1.09%, peak 126 rpm. K stays 3. aws-nov7 not re-run (S3 only).
 NEEDS TEAM DECISION:
 - Q2 METRICS_BUCKET name + confirm cumulative uploads (Member 1)
 - Q3 forecast runtime deps in Lambda (Member 2) — ARIMA needs statsmodels; check image size
