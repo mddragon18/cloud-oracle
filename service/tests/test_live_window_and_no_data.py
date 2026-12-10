@@ -122,6 +122,7 @@ def test_api_says_no_data_yet_not_500(idle_local, monkeypatch):
 
 
 def test_dashboard_shows_no_data_notice_not_an_error(monkeypatch):
+    import service.dashboard.app  # noqa: F401 - puts service/dashboard on sys.path, as app.py does at run time
     import client  # the module app.py imports
     import streamlit as st
     from streamlit.testing.v1 import AppTest
@@ -162,3 +163,25 @@ def test_accuracy_reads_actuals_beyond_the_forecast_window(monkeypatch, tmp_path
         {"timestamp": iso(made + timedelta(minutes=15 * i)), "requests_per_min": 110} for i in range(1, 97)]})
     row = core.forecast_accuracy(7)["rows"][0]
     assert row["error_pct_1h"] == 10.0 and row["error_pct_24h"] is None  # no actual at +24 h
+
+
+def test_pipeline_still_stores_a_valid_result_when_every_arima_fit_crashes(monkeypatch, tmp_path):
+    import numpy as np
+
+    import forecasting.forecast as f
+    from service.oracle_service.schemas import validate
+
+    def crash(*a, **k):
+        raise np.linalg.LinAlgError("LU decomposition error.")
+    monkeypatch.setattr(f, "_fit_predict", crash)
+    metrics = tmp_path / "metrics"
+    metrics.mkdir()
+    rows = [line(NOW - timedelta(minutes=m), inst, 100 + (m % 60)) for m in range(8 * 60) for inst in ("i-1", "i-2")]
+    (metrics / "a.csv").write_text("\n".join([HDR, *rows]))
+    monkeypatch.setenv("ORACLE_SOURCE", "local")
+    monkeypatch.setenv("LOCAL_METRICS_DIR", str(metrics))
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "store"))
+    r = pipeline_handler({}, None)
+    assert r["ok"] is True
+    c2 = LocalStore(tmp_path / "store").latest("forecast")
+    assert c2["model"] == "naive" and validate("forecast", c2) and LocalStore(tmp_path / "store").latest("plan")

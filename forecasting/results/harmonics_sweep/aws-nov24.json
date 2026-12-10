@@ -1,0 +1,114 @@
+{
+  "dataset": "aws-nov24",
+  "source": "data/aws-run-2026-11-24-3day.csv",
+  "until": "2026-11-27T01:57:00Z",
+  "k": {
+    "3": {
+      "origins": 48,
+      "fits": 96,
+      "failed_fits": 0,
+      "seconds_per_fit": 0.772,
+      "1h": {
+        "n": 47,
+        "mape": 6.28,
+        "baseline": 0.33
+      },
+      "6h": {
+        "n": 37,
+        "mape": 6.95,
+        "baseline": 0.29
+      },
+      "24h": {
+        "n": 1,
+        "mape": 7.78,
+        "baseline": 0.36
+      }
+    },
+    "4": {
+      "origins": 48,
+      "fits": 96,
+      "failed_fits": 0,
+      "seconds_per_fit": 0.785,
+      "1h": {
+        "n": 47,
+        "mape": 6.32,
+        "baseline": 0.33
+      },
+      "6h": {
+        "n": 37,
+        "mape": 7.16,
+        "baseline": 0.29
+      },
+      "24h": {
+        "n": 1,
+        "mape": 7.46,
+        "baseline": 0.36
+      }
+    },
+    "6": {
+      "origins": 47,
+      "fits": 96,
+      "failed_fits": 1,
+      "seconds_per_fit": 1.107,
+      "1h": {
+        "n": 46,
+        "mape": 4.84,
+        "baseline": 0.33
+      },
+      "6h": {
+        "n": 36,
+        "mape": 5.33,
+        "baseline": 0.28
+      },
+      "24h": {
+        "n": 1,
+        "mape": 5.58,
+        "baseline": 0.36
+      }
+    },
+    "8": {
+      "origins": 47,
+      "fits": 96,
+      "failed_fits": 1,
+      "seconds_per_fit": 1.138,
+      "1h": {
+        "n": 46,
+        "mape": 4.29,
+        "baseline": 0.33
+      },
+      "6h": {
+        "n": 36,
+        "mape": 4.37,
+        "baseline": 0.29
+      },
+      "24h": {
+        "n": 1,
+        "mape": 4.55,
+        "baseline": 0.36
+      }
+    },
+    "12": {
+      "origins": 48,
+      "fits": 96,
+      "failed_fits": 0,
+      "seconds_per_fit": 1.523,
+      "1h": {
+        "n": 47,
+        "mape": 3.62,
+        "baseline": 0.33
+      },
+      "6h": {
+        "n": 37,
+        "mape": 3.32,
+        "baseline": 0.29
+      },
+      "24h": {
+        "n": 1,
+        "mape": 3.31,
+        "baseline": 0.36
+      }
+    }
+  },
+  "wall_seconds": 528.1,
+  "blas_threads": "1"
+}

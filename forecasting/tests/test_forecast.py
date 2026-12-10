@@ -106,7 +106,8 @@ def test_sliding_window():
 
     r = forecast(week, window=72)
     assert r["model"] == "arima" and r["window_hours"] == 72 and r["accuracy"]["holdout_minutes"] == 1440
-    assert forecast(week, window=48)["model"] == "arima-short"  # 48 h can never reach the 2-day model
+    w48 = forecast(week, window=48)  # 48 h can never reach the 2-day model: scored on the short 3 h span
+    assert w48["model"] in ("arima-short", "arima-short+seasonal-naive") and w48["accuracy"]["holdout_minutes"] == 180
     assert forecast(week, window=7)["model"] == "arima-short"
     assert forecast(week, window=5)["model"] == "naive"
 
@@ -124,9 +125,12 @@ def test_diverged_fit_falls_back():
     f._fit_predict = lambda y, steps, period, daily=True: (np.full(steps, 1.1e6), np.zeros(steps), np.zeros(steps))
     try:
         r = forecast(generate("steady", days=3))
+        short = forecast(generate("steady", days=1).head(20 * 60))  # under 27 h: no day to look back on
     finally:
         f._fit_predict = real
-    assert r["model"] == "naive" and max(s["requests_per_min"] for s in r["series"]) < 1000, r["model"]
+    # the guard still rejects the diverged ARIMA; with a day to look back on, seasonal-naive takes over
+    assert r["model"] == "seasonal-naive" and max(s["requests_per_min"] for s in r["series"]) < 1000, r["model"]
+    assert short["model"] == "naive" and max(s["requests_per_min"] for s in short["series"]) < 1000, short["model"]
 
 
 def test_backtest():
@@ -226,3 +230,172 @@ def test_backtest_index_keeps_hand_written_notes(tmp_path, monkeypatch):
     bt.write_index()
     text = index.read_text()
     assert "| d | 72 h |" in text and text.count("keep me") == 1 and text.count(bt.NOTES_MARKER) == 1
+
+
+def test_harmonics_sweep_restores_the_model_and_scores_arima_origins_only():
+    import forecasting.forecast as f
+    from forecasting.experiments.harmonics_sweep import sweep
+    from forecasting.synthetic import generate
+    real_fit, real_k = f._fit_predict, f.FOURIER_K
+    out = sweep(generate("cycle", days=3).head(int(2.2 * 1440)), ks=(3, 6), step=120, warmup=48)
+    assert f._fit_predict is real_fit and f.FOURIER_K == real_k  # read-only: nothing left changed
+    assert f._seasonal_naive.__name__ == "_seasonal_naive"  # the candidate is switched back on
+    assert set(out) == {"3", "6"} and out["3"]["origins"] >= 1 and out["3"]["fits"] >= 2
+    assert out["3"]["1h"]["n"] >= 1 and out["3"]["seconds_per_fit"] > 0
+
+
+def _step_load(days, day_rpm=117, night_rpm=58, start="2026-11-24T00:00:00Z"):
+    """Three replicas on a repeating two-level day/night step, like the Nov 24-27 AWS run."""
+    import pandas as pd
+    t = pd.date_range(start, periods=int(days * 1440), freq="1min", tz="UTC")
+    rows = []
+    for ts in t:
+        total = day_rpm if 2 <= ts.hour < 14 else night_rpm
+        for i in range(3):
+            rows.append({"timestamp": ts.strftime("%Y-%m-%dT%H:%M:%SZ"), "instance_id": f"i-{i}",
+                         "instance_type": "t3.micro", "workload_pattern": "steady", "requests_per_min": total / 3,
+                         "avg_latency_ms": 20, "p95_latency_ms": 40, "cpu_pct": 4 + total / 30, "mem_pct": 75,
+                         "net_in_kb": 1, "net_out_kb": 1, "disk_used_gb": 3})
+    return rows
+
+
+def test_stitched_forecast_wins_a_repeating_step_and_reports_its_band():
+    r = forecast(_step_load(3))
+    assert r["model"] == "arima+seasonal-naive" and r["accuracy"]["holdout_minutes"] == 1440
+    assert all(s["lower"] <= s["requests_per_min"] <= s["upper"] for s in r["series"])
+    assert {s["requests_per_min"] for s in r["series"][8:]} == {117, 58}  # past 2 h: the step itself
+
+
+def test_seasonal_naive_alone_on_a_repeating_step():
+    import forecasting.forecast as f
+    s = f._seasonal_naive(f.latest_stretch(_step_load(3), 72), 1440, 15)
+    assert s[2] == "seasonal-naive" and s[1]["mape_pct"] < 1  # yesterday repeats exactly
+    assert {row["requests_per_min"] for row in s[0]} == {117, 58}
+
+
+def test_stitch_uses_arima_first_then_seasonal_naive_and_scores_the_blend():
+    import numpy as np
+    import forecasting.forecast as f
+    assert f._stitch_weight(15) == f._stitch_weight(60) == 1 and f._stitch_weight(90) == 0.5
+    assert f._stitch_weight(120) == f._stitch_weight(1440) == 0
+
+    def rows(v):
+        return [{"timestamp": f"t{i}", "requests_per_min": v, "cpu_pct": v / 10, "mem_pct": 50.0,
+                 "lower": v - 1, "upper": v + 1} for i in range(12)]
+    actual = np.full(12, 100.0)
+    a = (rows(100), {"holdout_minutes": 180}, "arima", (actual, np.full(12, 100.0)))  # perfect early
+    s = (rows(200), {"holdout_minutes": 180}, "seasonal-naive", (actual, np.full(12, 200.0)))
+    series, acc, model, (_, pred) = f._stitch(a, s, 15)
+    assert model == "arima+seasonal-naive" and acc["holdout_minutes"] == 180
+    assert [r["requests_per_min"] for r in series[:4]] == [100] * 4 and series[5]["requests_per_min"] == 150
+    assert [r["requests_per_min"] for r in series[7:]] == [200] * 5
+    assert list(pred) == [100] * 4 + [125, 150, 175] + [200] * 5
+    assert acc["mape_pct"] == round(float(np.mean(np.abs(pred - 100) / 100) * 100), 2)
+
+
+def test_selection_takes_the_lower_held_out_mape_on_the_same_day():
+    import forecasting.forecast as f
+    from forecasting.synthetic import generate
+    rows = generate("cycle", days=3).to_dict("records")
+    points = f.latest_stretch(rows, 72)
+    a = f._arima(points, 1440, 15, daily=True)
+    s = f._seasonal_naive(points, 1440, 15, 1440)
+    assert a[1]["holdout_minutes"] == s[1]["holdout_minutes"] == 1440
+    stitched = f._stitch(a, s, 15)  # ARIMA is compared with the stitched forecast, not with seasonal-naive alone
+    best = a if a[1]["mape_pct"] <= stitched[1]["mape_pct"] else stitched
+    r = forecast(rows)
+    assert r["model"] == best[2] and r["accuracy"] == best[1]
+
+
+def test_short_stretch_scores_seasonal_naive_on_three_hours_from_27_h():
+    import forecasting.forecast as f
+    rows = _step_load(1.25)  # 30 h: arima-short range, past the 27 h needed for a 3 h look-back score
+    r = forecast(rows)
+    assert r["model"] == "arima-short+seasonal-naive" and r["accuracy"]["holdout_minutes"] == f.SHORT_HOLDOUT_MINUTES
+    under = forecast(_step_load(1.0))  # 24 h: no room for seasonal-naive's 3 h score
+    assert under["model"] == "arima-short"
+
+
+def test_best_ignores_missing_candidates_and_breaks_ties_to_the_first():
+    import forecasting.forecast as f
+    a = ([], {"mape_pct": 5.0}, "arima")
+    b = ([], {"mape_pct": 5.0}, "seasonal-naive")
+    assert f._best([a, b])[2] == "arima" and f._best([None, b])[2] == "seasonal-naive"
+    assert f._best([([], {"mape_pct": None}, "x"), b])[2] == "seasonal-naive" and f._best([None]) is None
+
+
+def test_harmonics_sweep_counts_fits_that_crash():
+    import numpy as np
+    import forecasting.forecast as f
+    from forecasting.experiments.harmonics_sweep import sweep
+    from forecasting.synthetic import generate
+    real = f._fit_predict
+
+    def crashing(y, steps, period, daily=True):
+        if daily and f.FOURIER_K == 6:
+            raise np.linalg.LinAlgError("LU decomposition error.")
+        return real(y, steps, period, daily)
+    f._fit_predict = crashing
+    try:
+        out = sweep(generate("cycle", days=3).head(int(2.2 * 1440)), ks=(3, 6), step=120, warmup=48)
+    finally:
+        f._fit_predict = real
+    assert out["3"]["failed_fits"] == 0 and out["6"]["failed_fits"] == out["6"]["fits"] > 0
+    assert out["6"]["origins"] == 0  # every arima origin fell back, so none is scored as arima
+
+
+def _raising(kind):
+    import numpy as np
+
+    def fit(*a, **k):
+        if kind == "linalg":
+            raise np.linalg.LinAlgError("LU decomposition error.")
+        if kind == "value":
+            raise ValueError("non-stationary starting autoregressive parameters")
+        raise RuntimeError("statsmodels convergence failure")
+    return fit
+
+
+def test_crashing_arima_falls_back_to_seasonal_naive_then_naive(caplog):
+    import forecasting.forecast as f
+    real = f._fit_predict
+    try:
+        for kind in ("linalg", "value", "other"):
+            f._fit_predict = _raising(kind)
+            long = forecast(_step_load(3))  # a day to look back on: seasonal-naive takes over
+            mid = forecast(_step_load(1.0))  # 24 h: only arima-short can run, so naive
+            assert long["model"] == "seasonal-naive" and long["series"], kind
+            assert mid["model"] == "naive" and mid["series"], kind
+    finally:
+        f._fit_predict = real
+    assert "candidate_rejected" in caplog.text and "LinAlgError" in caplog.text
+
+
+def test_crash_in_seasonal_naive_too_still_answers(monkeypatch):
+    import forecasting.forecast as f
+    monkeypatch.setattr(f, "_fit_predict", _raising("linalg"))
+    monkeypatch.setattr(f, "_seasonal_naive", lambda *a, **k: (_ for _ in ()).throw(ValueError("boom")))
+    r = forecast(_step_load(3))
+    assert r["model"] == "naive" and len(r["series"]) == 96
+
+
+def test_level_correction_moves_yesterday_toward_today_and_fades():
+    import numpy as np
+    import forecasting.forecast as f
+    period = 96
+    y = np.r_[np.full(period, 100.0), np.full(period, 120.0)]  # today runs 20% above yesterday
+    r = f._level_ratio(y, len(y), period)
+    assert r == 1.2
+    path = f._sn_path(y, len(y), period, 96, r, 60, 15)  # "yesterday" for the next day is the 120 level
+    assert abs(path[0] - 120 * (1 + 0.2 * np.exp(-15 / 60))) < 1e-9  # scaled by r at first...
+    assert abs(path[-1] - 120) < 1e-3  # ...fading to plain same-time-yesterday
+    assert (f._sn_path(y, len(y), period, 4, r, 0, 15) == 120).all()  # tau 0: plain same time yesterday
+
+
+def test_level_ratio_guards_zero_yesterday_and_clips():
+    import numpy as np
+    import forecasting.forecast as f
+    period = 96
+    assert f._level_ratio(np.r_[np.zeros(period), np.full(period, 50.0)], 2 * period, period) == 1.0
+    assert f._level_ratio(np.r_[np.full(period, 10.0), np.full(period, 500.0)], 2 * period, period) == 2.0
+    assert f._level_ratio(np.r_[np.full(period, 500.0), np.full(period, 10.0)], 2 * period, period) == 0.5
