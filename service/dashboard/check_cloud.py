@@ -28,7 +28,7 @@ assert not any("Low confidence" in w.value for w in at.warning), "the 3-day run 
 label = re.search(r"arima\+seasonal-naive · MAPE ([0-9.]+)% \(last 24 h\)", md)
 assert label and float(label.group(1)) < 5, "expected the stitched model with a low held-out MAPE (1.1% locally)"
 sub = " ".join(s.value for s in at.subheader)
-for panel in ("Forecast vs actual", "Forecast vs what actually happened", "Model accuracy (offline evaluation)", "Backtest summary", "Options for peak", "What-if", "History (7 days)"):
+for panel in ("Forecast vs actual", "Forecast vs what actually happened", "Backtest summary", "Single held-out day (older model)", "Options for peak", "What-if", "History (7 days)"):
     assert panel in sub, f"missing panel {panel!r}"
 peak = re.search(r"Options for peak ([0-9,]+) req/min", sub)
 assert "<h1>Scale " in md and "Recommended" in md and peak, "missing options heading"
