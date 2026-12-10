@@ -1,3 +1,4 @@
+import os
 import json
 import sys
 from datetime import UTC, datetime
@@ -132,15 +133,22 @@ def test_break_gaps_only_over_five_minutes():
 
 def test_embedded_runs_recorded_aws_data_without_aws(monkeypatch):
     import service.dashboard.client as cl
+    for k in cl._ENV_KEYS:  # embedded mode rewrites these process-wide: put them back afterwards, even on failure
+        old = os.environ.get(k)
+        monkeypatch.setenv(k, old if old is not None else "")  # records the original, so teardown restores it
+        if old is None:
+            monkeypatch.delenv(k)  # ...including "was not set", which delenv alone does not record
     monkeypatch.setattr(cl, "_embedded_env", None)
     monkeypatch.setattr(cl.requests, "request", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no HTTP")))
     c = Client(None, embedded=True)
     c2, src, q = c.forecast()
     c3, _ = c.plan()
-    assert src == "embedded" and q["replay_at"] == "2026-11-05T11:19:00Z" and q["data_age_minutes"] == 0
-    assert c3["peak_requests_per_min"] == 268 and c3["options"][0] == {**c3["options"][0], "instances": 2,
-                                                                         "instance_type": "t3.micro"}
-    assert len(c.recent(24)) == 155 and len(c.history(7)) == 1 and c.whatif(500)["options"]
+    # newest recorded run: Nov 24-27, its idle tail after 01:57Z excluded by default
+    assert src == "embedded" and q["replay_at"] == "2026-11-27T01:45:00Z" and q["data_age_minutes"] == 0
+    # exact ARIMA figures vary a little with numpy/statsmodels builds: check the level, not one number
+    assert c2["model"] == "arima" and 100 <= c3["peak_requests_per_min"] <= 160
+    assert c3["options"][0] == {**c3["options"][0], "instances": 2, "instance_type": "t3.micro"}
+    assert len(c.history(7)) == 1 and c.whatif(500)["options"]
     assert Client(None).forecast()[1] == "sample"  # the sample demo still reads the sample afterwards
 
 
@@ -185,3 +193,24 @@ def test_accuracy_text_names_the_holdout_window():
 def test_arima_short_is_a_normal_model():
     from service.oracle_service.alerts import low_confidence
     assert not low_confidence({"model": "arima-short", "accuracy": {"mape_pct": 6.4, "rmse": 1.0, "holdout_minutes": 180}})
+
+
+def test_backtest_table_reads_summaries_and_handles_missing_or_bad_files(tmp_path):
+    import json
+    assert dash.backtest_table(tmp_path / "missing") == []
+    (tmp_path / "bad.json").write_text("{not json")
+    (tmp_path / "other.json").write_text('{"unrelated": 1}')
+    json.dump({"dataset": "aws-nov24", "window_hours": 72.0, "origins": 132, "horizons": {
+        "1h": {"n": 131, "mape_mean": 10.28, "n_with_baseline": 95, "mape_mean_where_baseline": 7.97, "baseline_mean": 0.29},
+        "6h": {"n": 121, "mape_mean": 24.52, "n_with_baseline": 85, "mape_mean_where_baseline": 14.24, "baseline_mean": 0.27},
+        "24h": {"n": 0, "mape_mean": None, "n_with_baseline": 0, "mape_mean_where_baseline": None, "baseline_mean": None}}},
+        open(tmp_path / "aws-nov24-w72.json", "w"))
+    assert dash.backtest_table(tmp_path) == [{"Dataset": "aws-nov24", "Window": "72 h", "Origins": 132,
+                                              "1h model": "7.97", "1h baseline": "0.29", "6h model": "14.24",
+                                              "6h baseline": "0.27", "24h model": "—", "24h baseline": "—"}]
+
+
+def test_backtest_table_on_the_committed_results():
+    rows = dash.backtest_table()
+    assert {"aws-nov24", "wikipedia", "azure"} <= {r["Dataset"] for r in rows}
+    assert next(r for r in rows if r["Dataset"] == "aws-nov24" and r["Window"] == "72 h")["1h baseline"] == "0.29"

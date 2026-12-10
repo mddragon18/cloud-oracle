@@ -1,0 +1,39 @@
+{
+  "dataset": "aws-nov24",
+  "window_hours": 72.0,
+  "step_minutes": 30,
+  "warmup_hours": 6.0,
+  "origins": 132,
+  "first_origin": "2026-11-24T08:00:00Z",
+  "last_origin": "2026-11-27T01:30:00Z",
+  "models": {
+    "arima-short": 84,
+    "arima": 48
+  },
+  "horizons": {
+    "1h": {
+      "n": 131,
+      "mape_mean": 10.28,
+      "mape_median": 6.69,
+      "n_with_baseline": 95,
+      "mape_mean_where_baseline": 7.97,
+      "baseline_mean": 0.29
+    },
+    "6h": {
+      "n": 121,
+      "mape_mean": 24.52,
+      "mape_median": 17.66,
+      "n_with_baseline": 85,
+      "mape_mean_where_baseline": 14.24,
+      "baseline_mean": 0.27
+    },
+    "24h": {
+      "n": 85,
+      "mape_mean": 32.97,
+      "mape_median": 30.15,
+      "n_with_baseline": 49,
+      "mape_mean_where_baseline": 27.14,
+      "baseline_mean": 0.28
+    }
+  }
+}

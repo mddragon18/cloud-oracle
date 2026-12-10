@@ -9,6 +9,8 @@ just before it), every number here is scored on data the forecast had not seen.
 
     python -m forecasting.backtest data/wikipedia.csv --window 72 --step 15 --warmup 72
     python -m forecasting.backtest data/aws-s3-nov7 --name aws-nov7 --warmup 6
+    python -m forecasting.backtest data/aws-run-2026-11-24-3day.csv --name aws-nov24 \
+        --until 2026-11-27T01:57:00Z --window 72 --step 30 --warmup 6
 
 Writes forecasting/results/backtest/<name>-w<window>.csv/.png/.json and rebuilds
 forecasting/results/backtest.md from every .json there.
@@ -28,6 +30,8 @@ HORIZONS_H = (1, 6, 24)
 BUCKET = "15min"  # forecast() steps; --step only sets how often a forecast is made
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(HERE, "results", "backtest")
+INDEX = os.path.join(HERE, "results", "backtest.md")
+NOTES_MARKER = "<!-- notes: written by hand, kept when the table is rebuilt -->"
 
 
 def load(paths):
@@ -38,6 +42,18 @@ def load(paths):
         files += glob.glob(os.path.join(p, "**", "*.csv"), recursive=True) if os.path.isdir(p) else [p]
     df = pd.concat(pd.read_csv(f) for f in files).drop_duplicates()
     return df.sort_values(["timestamp", "instance_id"]).reset_index(drop=True)
+
+
+def trim(df, until=None, drop_idle=False):
+    """Rows up to `until` (ISO, inclusive), then, with drop_idle, without the trailing minutes whose
+    summed requests_per_min is 0 (a load generator that stopped leaves an idle tail)."""
+    if until:
+        df = df[pd.to_datetime(df["timestamp"], utc=True) <= pd.Timestamp(until)]
+    if drop_idle and len(df):
+        per_minute = df.groupby("timestamp")["requests_per_min"].sum().sort_index()
+        busy = per_minute[per_minute > 0]
+        df = df[df["timestamp"] <= busy.index[-1]] if len(busy) else df.iloc[0:0]
+    return df.reset_index(drop=True)
 
 
 def run(df, window, step_minutes=15, warmup_hours=6.0, horizons=HORIZONS_H):
@@ -115,7 +131,7 @@ def chart(res, path, title, horizons=HORIZONS_H):
 
 
 def write_index():
-    """results/backtest.md: one table over every saved summary."""
+    """results/backtest.md: one table over every saved summary, then any hand-written notes below NOTES_MARKER."""
     lines = ["# Walk-forward backtest (sliding window)", "",
              "Each origin: `forecast()` sees only the rows before it, trimmed to the window, and is scored on",
              "what came next. Baseline columns are \"same time yesterday\" on the same origins (they need a",
@@ -136,8 +152,14 @@ def write_index():
                   if v["n_with_baseline"] else "n/a")
             lines.append(f"| {s['dataset']} | {s['window_hours']:g} h | {s['origins']} | {h} | "
                          f"{v['mape_mean']:.2f} ({v['mape_median']:.2f}) | {vs} | {models} |")
-    with open(os.path.join(HERE, "results", "backtest.md"), "w") as fh:
-        fh.write("\n".join(lines) + "\n")
+    notes = ""
+    if os.path.exists(INDEX):
+        with open(INDEX) as fh:
+            old = fh.read()
+        if NOTES_MARKER in old:
+            notes = "\n" + NOTES_MARKER + old.split(NOTES_MARKER, 1)[1]
+    with open(INDEX, "w") as fh:
+        fh.write("\n".join(lines) + "\n" + notes)
 
 
 def main(argv=None):
@@ -148,11 +170,17 @@ def main(argv=None):
     p.add_argument("--step", type=int, default=15, help="minutes between origins")
     p.add_argument("--warmup", type=float, default=6.0,
                    help="hours of data before the first origin; use the largest window when comparing windows")
+    p.add_argument("--until", help="ISO timestamp; rows after it are dropped (e.g. an idle tail after the load stopped)")
+    p.add_argument("--drop-idle", action="store_true",
+                   help="drop the trailing minutes where the summed requests_per_min is 0")
     a = p.parse_args(argv)
     from forecasting.forecast import window_hours
     window = a.window or window_hours()
     name = a.name or os.path.splitext(os.path.basename(a.data[0].rstrip("/\\")))[0]
-    res = run(load(a.data), window, a.step, a.warmup)
+    df = trim(load(a.data), a.until, a.drop_idle)
+    if df.empty:
+        raise SystemExit("no rows left after --until / --drop-idle")
+    res = run(df, window, a.step, a.warmup)
     if res.empty:
         raise SystemExit("no origins: data shorter than --warmup plus one step")
     os.makedirs(OUT_DIR, exist_ok=True)

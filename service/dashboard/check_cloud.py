@@ -12,7 +12,7 @@ import sys
 from streamlit.testing.v1 import AppTest
 
 os.environ.pop("ORACLE_API_URL", None)
-for mod in ("fastapi", "boto3", "statsmodels", "matplotlib"):
+for mod in ("fastapi", "boto3", "matplotlib"):
     sys.modules[mod] = None  # make any import of these fail loudly: Cloud won't have them
 
 at = AppTest.from_file("service/dashboard/app.py", default_timeout=60).run()
@@ -21,12 +21,13 @@ assert not at.error, [e.value for e in at.error]
 assert at.toggle[0].value is True, "should start in offline mode"
 md = " ".join(m.value for m in at.markdown)
 assert "Cloud backend offline: running the same code on recorded AWS data" in md, "missing embedded badge"
-assert "Replay of recorded run (2026-11-05)" in md and "Recorded run" in md
-assert any("Low confidence" in w.value for w in at.warning), "short recorded run must show the low-confidence banner"
+# newest recorded run: Nov 24-27 (idle tail after 01:57Z excluded) -> daily ARIMA, MAPE 8.19%, normal confidence
+assert "Replay of recorded run (2026-11-27)" in md and "Recorded run" in md
+assert not any("Low confidence" in w.value for w in at.warning), "the 3-day run forecasts with normal confidence"
 sub = " ".join(s.value for s in at.subheader)
-for panel in ("Forecast vs actual", "Forecast vs what actually happened", "Model accuracy (offline evaluation)", "Options for peak", "What-if", "History (7 days)"):
+for panel in ("Forecast vs actual", "Forecast vs what actually happened", "Model accuracy (offline evaluation)", "Backtest summary", "Options for peak", "What-if", "History (7 days)"):
     assert panel in sub, f"missing panel {panel!r}"
-assert "<h1>Scale " in md and "Recommended" in md and "Options for peak 268 req/min" in sub
+assert "<h1>Scale " in md and "Recommended" in md and "Options for peak " in sub  # level checked in the unit tests
 assert len(at.get("plotly_chart")) >= 3, "expected rpm, CPU and memory charts"
 countdown = [x.value for x in (*at.success, *at.warning, *at.error) if "CPU" in x.value or "exhaustion" in x.value]
 assert countdown, "missing exhaustion countdown"

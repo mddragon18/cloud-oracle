@@ -179,3 +179,50 @@ if __name__ == "__main__":
             fn()
             print(f"{name} OK")
     print("test_forecast OK")
+
+
+def test_backtest_trim_until_and_idle_tail():
+    import pandas as pd
+    from forecasting.backtest import trim
+    rows = []
+    for m, rpm in enumerate([5, 0, 7, 0, 0, 0]):  # a zero minute mid-run, then an idle tail of 3
+        for inst in ("i-1", "i-2"):
+            rows.append({"timestamp": f"2026-11-27T01:{50 + m:02d}:00Z", "instance_id": inst, "requests_per_min": rpm})
+    df = pd.DataFrame(rows)
+    assert trim(df)["timestamp"].nunique() == 6
+    assert trim(df, until="2026-11-27T01:52:00Z")["timestamp"].max() == "2026-11-27T01:52:00Z"  # inclusive
+    idle = trim(df, drop_idle=True)
+    assert idle["timestamp"].max() == "2026-11-27T01:52:00Z" and "2026-11-27T01:51:00Z" in set(idle["timestamp"])
+    assert trim(df, until="2026-11-27T01:51:00Z", drop_idle=True)["timestamp"].max() == "2026-11-27T01:50:00Z"
+    assert trim(df[df["requests_per_min"] == 0], drop_idle=True).empty  # all idle -> nothing to score
+
+
+def test_backtest_cli_until_drops_rows(tmp_path, monkeypatch):
+    import json
+
+    import forecasting.backtest as bt
+    src = os.path.join(os.path.dirname(__file__), "..", "..", "data", "aws-run-2026-11-24-3day.csv")
+    monkeypatch.setattr(bt, "OUT_DIR", str(tmp_path))
+    monkeypatch.setattr(bt, "write_index", lambda: None)
+    monkeypatch.setattr(bt, "chart", lambda *a, **k: None)
+    bt.main([src, "--name", "t", "--until", "2026-11-24T09:00:00Z", "--window", "24", "--step", "60", "--warmup", "6"])
+    s = json.load(open(tmp_path / "t-w24.json"))
+    assert s["last_origin"] <= "2026-11-24T09:00:00Z" and s["origins"] >= 1
+
+
+def test_backtest_index_keeps_hand_written_notes(tmp_path, monkeypatch):
+    import json
+
+    import forecasting.backtest as bt
+    out, index = tmp_path / "bt", tmp_path / "backtest.md"
+    out.mkdir()
+    monkeypatch.setattr(bt, "OUT_DIR", str(out))
+    monkeypatch.setattr(bt, "INDEX", str(index))
+    json.dump({"dataset": "d", "window_hours": 72, "origins": 1, "models": {"arima": 1}, "horizons": {"1h": {
+        "n": 1, "mape_mean": 1.0, "mape_median": 1.0, "n_with_baseline": 1, "mape_mean_where_baseline": 1.0,
+        "baseline_mean": 2.0}}}, open(out / "d-w72.json", "w"))
+    bt.write_index()
+    index.write_text(index.read_text() + "\n" + bt.NOTES_MARKER + "\n## Live run\nkeep me\n")
+    bt.write_index()
+    text = index.read_text()
+    assert "| d | 72 h |" in text and text.count("keep me") == 1 and text.count(bt.NOTES_MARKER) == 1

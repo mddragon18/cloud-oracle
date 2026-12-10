@@ -9,7 +9,8 @@ REPO = _HERE.parents[1] if (_HERE.parents[1] / "contracts").is_dir() else _HERE.
 
 
 # Comma-separated UTC start/end ranges, end exclusive. Default: Nov-5 load-tuning rows (Member 1).
-DEFAULT_EXCLUDE_WINDOWS = "2026-11-05T07:43:00Z/2026-11-05T07:53:00Z"
+# Nov-5 load tuning, and the Nov-27 idle tail after the 3-day run's load stopped at 01:57Z (not to be scored).
+DEFAULT_EXCLUDE_WINDOWS = "2026-11-05T07:43:00Z/2026-11-05T07:53:00Z,2026-11-27T01:58:00Z/2026-11-27T14:14:00Z"
 
 
 def _path(value: str) -> Path:

@@ -17,10 +17,13 @@ COMPLETED:
 IN PROGRESS:
 - W2 Docker acceptance: BLOCKED on Member 1 bugs (see KNOWN BUGS). ORACLE_SOURCE=local path verified with synthetic 3-instance CSVs (180 rows -> live C3 via /plan/latest)
 NEXT:
-- Get #2 -> #3 -> #4 -> #6 reviewed and merged in order
-- Re-run Docker acceptance after Member 1 fixes issue #7
-- W3: dashboard screenshots into docs/img/ once real data flows
-- W5: Streamlit Cloud app + ORACLE_API_URL secret; schedule-on only in integration/demo windows
+- Final evaluation 2026-12-15: demo per service/DEMO.md.
+- After m2-live-backtest merges: reboot the Streamlit Cloud app so it installs statsmodels (embedded mode on the
+  Nov 24-27 run needs ARIMA; without it the offline fallback errors).
+- Member 3: plan exhaustion_at lands outside the 24 h forecast (2027-05-28T21:05Z on the Nov 24-27 run while the
+  forecast has none).
+- Member 2: on the Nov 24-27 clean day/night step the forecast is far behind same-time-yesterday (72 h window,
+  1 h: 7.97% vs 0.29%); see forecasting/results/backtest.md. Not investigated why.
 NEEDS TEAM DECISION:
 - Q2 METRICS_BUCKET name + confirm cumulative uploads (Member 1)
 - Q3 forecast runtime deps in Lambda (Member 2) — ARIMA needs statsmodels; check image size

@@ -43,3 +43,26 @@ Whole run (198 rows, gaps included) gives model `naive`, 24 h peak 268 req/min (
 Unbroken stretch 2026-11-05T07:43:00Z .. 2026-11-05T08:46:00Z (64 min). `forecast()` on the first 49 min gives model `naive`, level 328 req/min. Against the last 15 min (actual 311-334): MAE 3.4, MAPE 1.05%.
 
 Whole run (243 rows, gaps included) gives model `naive`, 24 h peak 144 req/min (observed per-minute max 2293).
+
+<!-- notes: written by hand, kept when the table is rebuilt -->
+
+## 2026-12-09: production `forecast()` on the 3-day AWS run (Nov 24–27)
+
+The deployed path, run locally: `pipeline.run_once()` with `ORACLE_SOURCE=local`, `REPLAY_MODE=1`,
+`FORECAST_WINDOW_HOURS=72`, on `data/aws-run-2026-11-24-3day.csv` cut at 2026-11-27T01:57:00Z (12,993 rows,
+2026-11-24T01:46Z to 2026-11-27T01:57Z; the idle tail after the load stopped is left out).
+
+| what | value |
+|---|---|
+| model label | `arima` (full ARIMA with daily terms: the stretch is over 2 days) |
+| MAPE (self-check on the held-out last day, `holdout_minutes` 1440) | 8.19% (RMSE 9.22) |
+| confidence | normal (data age 0 in replay; MAPE under the 25% limit) |
+| forecast peak, next 24 h | 132 req/min (low 52), series 2026-11-27T02:00Z to 2026-11-28T01:45Z |
+| forecast `exhaustion_at` | none |
+| plan | scale out, 2 x t3.micro at $0.54/day |
+
+The plan's own `exhaustion_at` came out as 2027-05-28T21:05Z, outside the 24 h forecast, while the forecast
+has none (Member 3's open item, still present).
+
+Same-time-yesterday on this load is about 0.3% MAPE (walk-forward backtest, `backtest.md`), so this 8.19%
+self-check is well behind the baseline here.
