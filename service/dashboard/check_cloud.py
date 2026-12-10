@@ -7,6 +7,7 @@ Renders the dashboard with AppTest (no ORACLE_API_URL, no secrets) and asserts i
 no error boxes or exceptions, and the what-if form works.
 """
 import os
+import re
 import sys
 
 from streamlit.testing.v1 import AppTest
@@ -21,13 +22,17 @@ assert not at.error, [e.value for e in at.error]
 assert at.toggle[0].value is True, "should start in offline mode"
 md = " ".join(m.value for m in at.markdown)
 assert "Cloud backend offline: running the same code on recorded AWS data" in md, "missing embedded badge"
-# newest recorded run: Nov 24-27 (idle tail after 01:57Z excluded) -> daily ARIMA, MAPE 8.19%, normal confidence
+# newest recorded run: Nov 24-27 (idle tail after 01:57Z excluded) -> ARIMA first hour, then same time yesterday
 assert "Replay of recorded run (2026-11-27)" in md and "Recorded run" in md
 assert not any("Low confidence" in w.value for w in at.warning), "the 3-day run forecasts with normal confidence"
+label = re.search(r"arima\+seasonal-naive · MAPE ([0-9.]+)% \(last 24 h\)", md)
+assert label and float(label.group(1)) < 5, "expected the stitched model with a low held-out MAPE (1.1% locally)"
 sub = " ".join(s.value for s in at.subheader)
 for panel in ("Forecast vs actual", "Forecast vs what actually happened", "Model accuracy (offline evaluation)", "Backtest summary", "Options for peak", "What-if", "History (7 days)"):
     assert panel in sub, f"missing panel {panel!r}"
-assert "<h1>Scale " in md and "Recommended" in md and "Options for peak " in sub  # level checked in the unit tests
+peak = re.search(r"Options for peak ([0-9,]+) req/min", sub)
+assert "<h1>Scale " in md and "Recommended" in md and peak, "missing options heading"
+assert 100 <= int(peak.group(1).replace(",", "")) <= 160, f"peak {peak.group(1)} outside the run's day level (126 locally)"
 assert len(at.get("plotly_chart")) >= 3, "expected rpm, CPU and memory charts"
 countdown = [x.value for x in (*at.success, *at.warning, *at.error) if "CPU" in x.value or "exhaustion" in x.value]
 assert countdown, "missing exhaustion countdown"

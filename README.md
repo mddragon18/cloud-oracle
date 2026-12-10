@@ -17,7 +17,7 @@ Frozen formats: [`contracts/README.md`](contracts/README.md).
 |---|---|---|---|
 | `contracts/` | C1–C3 samples + schema notes | Member 4 (everyone reviews) | frozen |
 | `workload/`, `infra/` | 1 — app, collector, Locust, AWS experiment infra | Member 1 | done (3 real AWS runs + datasets; report: `docs/module1-report.md`) |
-| `forecasting/` | 2 — `load_metrics()`, `forecast()`, walk-forward backtest | Member 2 | working: 72 h sliding-window ARIMA with fallbacks ([`forecasting/README.md`](forecasting/README.md)) |
+| `forecasting/` | 2 — `load_metrics()`, `forecast()`, walk-forward backtest | Member 2 | working: 72 h sliding window; ARIMA for the first hour then same-time-yesterday, picked by held-out error, with fallbacks ([`forecasting/README.md`](forecasting/README.md)) |
 | `capacity/` | 3 — `baseline()`, `plan()`, `pricing.json` | Member 3 | working: baseline + scale-out/scale-up plan with a memory limit |
 | `service/` | 4 — API, pipeline, dashboard, deploy | Member 4 | deployed on AWS (Lambda + API Gateway); dashboard on Streamlit Cloud with an offline/embedded fallback |
 
