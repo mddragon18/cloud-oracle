@@ -87,7 +87,8 @@ def test_dashboard_draws_the_chart_when_forecasts_are_scored(monkeypatch):
     st.cache_data.clear()
     at = AppTest.from_file("service/dashboard/app.py", default_timeout=60).run()
     assert not at.exception
-    assert len(at.get("plotly_chart")) == before - 1  # no scored forecast: the chart gives way to a notice
-    assert any("No forecast is old enough to score yet" in i.value for i in at.info)
-    assert any("last 48 h of data" in c.value for c in at.caption)
+    assert len(at.get("plotly_chart")) == before - 1  # no scored forecast: the chart gives way to one line
+    pending = [c.value for c in at.caption if "Fills in on a live run" in c.value]
+    assert len(pending) == 1 and "last 48 h of data" in pending[0]
+    assert not any("score" in i.value for i in (*at.info, *at.warning))  # no notice box
     st.cache_data.clear()

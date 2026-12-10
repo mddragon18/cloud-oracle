@@ -14,8 +14,16 @@ BASELINE, LIMIT = "#8a8478", "#5c564c"
 ACCURACY_MD = Path(__file__).resolve().parents[2] / "forecasting" / "results" / "accuracy.md"
 BACKTEST_DIR = ACCURACY_MD.parent / "backtest"  # forecasting.backtest writes one <dataset>-w<window>.json per run
 ACCURACY_MODELS = (("arima", "ARIMA", HUE), ("lstm", "LSTM", INK), ("same-time-yesterday", "Same time yesterday", BASELINE))
-ACCURACY_CAPTION = ("Live data covers ~1 h runs, so the live forecast uses the short-history mode; "
-                    "24 h accuracy is measured on Wikipedia and Azure traces.")
+ACCURACY_TITLE = "Single held-out day (older model)"
+ACCURACY_CAPTION = ("One held-out day per dataset, scored with the earlier ARIMA model, before the forecast switched to "
+                    "ARIMA for the first hour and same time yesterday after it. Kept for the LSTM comparison; "
+                    "the current model is in the Backtest summary above.")
+BACKTEST_CAPTION = ("Walk-forward backtest: MAPE % of the forecast against same time yesterday, on the same origins, "
+                    "1 h, 6 h and 24 h ahead. Lower is better. Wikipedia and Azure rows at 24, 48 and 168 h windows come "
+                    "from earlier code; datasets with no baseline to compare (aws-nov7, not re-run) are left out. "
+                    "Details in forecasting/results/backtest.md.")
+SCORING_PENDING = ("Fills in on a live run: each forecast, refit on the last {h} h of data, is scored against what "
+                   "actually happened 1 h, 6 h and 24 h after it was made.")
 MEM_LIMIT_PCT = 85  # Member 1's AWS run: RAM, not CPU, binds on t3.micro (~620 rpm); dashboard-only marker
 
 
@@ -80,7 +88,8 @@ def backtest_table(folder: Path = BACKTEST_DIR) -> list[dict]:
                 both = v.get("n_with_baseline")
                 row[f"{h} model"] = f"{v['mape_mean_where_baseline']:.2f}" if both else "—"
                 row[f"{h} baseline"] = f"{v['baseline_mean']:.2f}" if both else "—"
-            rows.append(row)
+            if any(row[f"{h} model"] != "—" for h in ("1h", "6h", "24h")):  # all dashes says nothing: leave it out
+                rows.append(row)
         except (ValueError, KeyError, TypeError):  # a malformed summary is skipped, not a crashed page
             continue
     return sorted(rows, key=lambda r: (r["Dataset"], float(r["Window"].split()[0])))
@@ -116,6 +125,17 @@ def break_gaps(rows: list[dict], max_gap_min: int = 5) -> list[dict]:
             out.append(dict.fromkeys(r) | {"timestamp": r["timestamp"]})
         out.append(r)
     return out
+
+
+def history_frame(plans: list[dict]):
+    """Stored plans -> one row each; $/day is None when the recommended option (or its price) is missing."""
+    import pandas as pd
+
+    def usd(p):
+        o = next((o for o in p.get("options") or [] if o.get("strategy") == p.get("recommendation")), None)
+        return o.get("usd_per_day") if o else None
+    return pd.DataFrame([{"time": p["generated_at"], "peak rpm": p.get("peak_requests_per_min"),
+                          "recommendation": p.get("recommendation"), "$/day": usd(p)} for p in plans])
 
 
 def replay_text(replay_at: str | None) -> str | None:
@@ -378,25 +398,34 @@ def main():
     except ApiError as e:
         scored = None
         st.info(f"Forecast accuracy unavailable: {e}")
-    if scored is not None:
-        horizons = (("error_pct_1h", "1 h ahead", HUE), ("error_pct_6h", "6 h ahead", INK), ("error_pct_24h", "24 h ahead", BASELINE))
+    horizons = (("error_pct_1h", "1 h ahead", HUE), ("error_pct_6h", "6 h ahead", INK), ("error_pct_24h", "24 h ahead", BASELINE))
+    if scored is not None and not any(r[key] is not None for r in scored["rows"] for key, _, _ in horizons):
+        st.caption(SCORING_PENDING.format(h=f"{scored['window_hours']:g}"))  # nothing scorable yet: one line, no box
+    elif scored is not None:
         with st.container(border=True):
-            if not any(r[key] is not None for r in scored["rows"] for key, _, _ in horizons):
-                st.info("No forecast is old enough to score yet. Errors appear 1 h, 6 h and 24 h after each forecast.")
-            else:
-                fig = go.Figure([go.Scatter(x=[r["generated_at"] for r in scored["rows"]], y=[r[key] for r in scored["rows"]],
-                                            name=name, mode="lines+markers", connectgaps=False,
-                                            line={"color": color, "width": 2}, marker={"size": 5, "color": color})
-                                 for key, name, color in horizons])
-                style(fig, 260, "forecast error %")
-                st.plotly_chart(fig, use_container_width=True, theme=None, config={"displayModeBar": False})
+            fig = go.Figure([go.Scatter(x=[r["generated_at"] for r in scored["rows"]], y=[r[key] for r in scored["rows"]],
+                                        name=name, mode="lines+markers", connectgaps=False,
+                                        line={"color": color, "width": 2}, marker={"size": 5, "color": color})
+                             for key, name, color in horizons])
+            style(fig, 260, "forecast error %")
+            st.plotly_chart(fig, use_container_width=True, theme=None, config={"displayModeBar": False})
             st.caption(f"Each forecast is refit on the last {scored['window_hours']} h of data. The error is the gap between "
                        "its prediction and the real cluster total 1 h, 6 h and 24 h after it was made.")
 
-    # model accuracy: offline results from Member 2, hidden until the file exists
+    # backtest summary: read-only view of forecasting/results/backtest/*.json, hidden if there are none
+    backtests = backtest_table()
+    if backtests:
+        st.subheader("Backtest summary")
+        with st.container(border=True):
+            # tall enough for every row, so the table never opens scrolled with a sliver of a row under the header
+            st.dataframe(pd.DataFrame(backtests), hide_index=True, use_container_width=True,
+                         height=38 + 35 * len(backtests))
+            st.caption(BACKTEST_CAPTION)
+
+    # single held-out day per dataset (older model, offline), kept for the LSTM comparison; hidden without the file
     accuracy = accuracy_table()
     if accuracy:
-        st.subheader("Model accuracy (offline evaluation)")
+        st.subheader(ACCURACY_TITLE)
         with st.container(border=True):
             fig = go.Figure([go.Bar(x=[r["dataset"] for r in accuracy], y=[r.get(key) for r in accuracy], name=name,
                                     marker_color=color) for key, name, color in ACCURACY_MODELS])
@@ -406,15 +435,6 @@ def main():
             st.dataframe(pd.DataFrame([{"Dataset": r["dataset"], **{name: f"{r[key]:.2f}" if key in r else "—" for key, name, _ in ACCURACY_MODELS}}
                                        for r in accuracy]), hide_index=True, use_container_width=True)
             st.caption(ACCURACY_CAPTION)
-
-    # backtest summary: read-only view of forecasting/results/backtest/*.json, hidden if there are none
-    backtests = backtest_table()
-    if backtests:
-        st.subheader("Backtest summary")
-        with st.container(border=True):
-            st.dataframe(pd.DataFrame(backtests), hide_index=True, use_container_width=True)
-            st.caption("Walk-forward backtest: MAPE % of the forecast against same time yesterday, on the same "
-                       "origins, 1 h, 6 h and 24 h ahead. Lower is better. Details in forecasting/results/backtest.md.")
 
     # 4. options
     def cards(plan: dict):
@@ -453,20 +473,20 @@ def main():
     if not hist:
         st.info("No stored plans yet. Plans appear here after each pipeline run.")
     else:
-        h = pd.DataFrame([{"time": p["generated_at"], "peak rpm": p["peak_requests_per_min"],
-                           "recommendation": p["recommendation"],
-                           "$/day": next(o["usd_per_day"] for o in p["options"]
-                                         if o["strategy"] == p["recommendation"])} for p in hist])
-        fig = go.Figure(go.Scatter(x=h["time"], y=h["$/day"], mode="lines+markers",
+        h = history_frame(hist)
+        fig = go.Figure(go.Scatter(x=h["time"], y=h["$/day"], mode="lines+markers", connectgaps=False,
                                    line={"color": HUE, "width": 2}, marker={"size": 8, "color": HUE},
                                    name="recommended $/day"))
         style(fig, 220, "recommended $/day")
         fig.update_layout(showlegend=False)
+        if h["time"].nunique() == 1:  # one plan: plotly would zoom to milliseconds, so show the day around it
+            t = pd.Timestamp(h["time"].iloc[0])
+            fig.update_xaxes(range=[t - pd.Timedelta(hours=12), t + pd.Timedelta(hours=12)], tickformat="%b %d, %H:%M")
         with st.container(border=True):
             st.plotly_chart(fig, use_container_width=True, theme=None, config={"displayModeBar": False})
-        st.dataframe(h, hide_index=True, use_container_width=True,
-                     column_config={"$/day": st.column_config.NumberColumn(format="%.2f"),
-                                    "peak rpm": st.column_config.NumberColumn(format="%d")})
+        st.dataframe(h.assign(**{"$/day": [f"{v:.2f}" if pd.notna(v) else "—" for v in h["$/day"]]}),
+                     hide_index=True, use_container_width=True,
+                     column_config={"peak rpm": st.column_config.NumberColumn(format="%d")})
 
 
 if __name__ == "__main__":

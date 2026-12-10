@@ -205,6 +205,9 @@ def test_backtest_table_reads_summaries_and_handles_missing_or_bad_files(tmp_pat
         "6h": {"n": 121, "mape_mean": 24.52, "n_with_baseline": 85, "mape_mean_where_baseline": 14.24, "baseline_mean": 0.27},
         "24h": {"n": 0, "mape_mean": None, "n_with_baseline": 0, "mape_mean_where_baseline": None, "baseline_mean": None}}},
         open(tmp_path / "aws-nov24-w72.json", "w"))
+    json.dump({"dataset": "aws-nov7", "window_hours": 72.0, "origins": 34, "horizons": {  # no baseline: all dashes
+        h: {"n": 31, "mape_mean": 4.41, "n_with_baseline": 0, "mape_mean_where_baseline": None, "baseline_mean": None}
+        for h in ("1h", "6h", "24h")}}, open(tmp_path / "aws-nov7-w72.json", "w"))
     assert dash.backtest_table(tmp_path) == [{"Dataset": "aws-nov24", "Window": "72 h", "Origins": 132,
                                               "1h model": "7.97", "1h baseline": "0.29", "6h model": "14.24",
                                               "6h baseline": "0.27", "24h model": "—", "24h baseline": "—"}]
@@ -212,5 +215,35 @@ def test_backtest_table_reads_summaries_and_handles_missing_or_bad_files(tmp_pat
 
 def test_backtest_table_on_the_committed_results():
     rows = dash.backtest_table()
-    assert {"aws-nov24", "wikipedia", "azure"} <= {r["Dataset"] for r in rows}
+    assert {"aws-nov24", "wikipedia", "azure"} <= {r["Dataset"] for r in rows} and "aws-nov7" not in {r["Dataset"] for r in rows}
     assert next(r for r in rows if r["Dataset"] == "aws-nov24" and r["Window"] == "72 h")["1h baseline"] == "0.29"
+
+
+def test_history_frame_keeps_plans_with_a_missing_price():
+    plans = [{"generated_at": "2026-12-10T07:25:36Z", "peak_requests_per_min": 126.0, "recommendation": "scale_out",
+              "options": [{"strategy": "scale_out", "usd_per_day": 0.5376}]},
+             {"generated_at": "2026-12-10T07:40:36Z", "peak_requests_per_min": 120.0, "recommendation": "scale_up",
+              "options": [{"strategy": "scale_out", "usd_per_day": 0.54}]},  # recommended option missing
+             {"generated_at": "2026-12-10T07:55:36Z", "peak_requests_per_min": 118.0, "recommendation": "scale_out",
+              "options": [{"strategy": "scale_out"}]}]  # price missing
+    h = dash.history_frame(plans)
+    assert list(h["$/day"].isna()) == [False, True, True] and h["$/day"].iloc[0] == 0.5376
+
+
+def test_single_plan_history_gets_a_readable_axis_and_missing_price_shows_a_dash(monkeypatch):
+    import client
+    import streamlit as st
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.delenv("ORACLE_API_URL", raising=False)
+    monkeypatch.setattr(client, "RECORDED", [])
+    monkeypatch.setattr(client.Client, "history", lambda self, days=7: [
+        {"generated_at": "2026-12-10T07:25:36Z", "peak_requests_per_min": 126.0, "recommendation": "scale_up",
+         "options": [{"strategy": "scale_out", "usd_per_day": 0.54}]}])
+    st.cache_data.clear()
+    at = AppTest.from_file("service/dashboard/app.py", default_timeout=60).run()
+    st.cache_data.clear()
+    assert not at.exception
+    import json
+    hist = json.loads(at.get("plotly_chart")[-1].proto.spec)
+    assert hist["layout"]["xaxis"]["range"] == ["2026-12-09T19:25:36+00:00", "2026-12-10T19:25:36+00:00"]  # +-12 h
+    assert at.dataframe[-1].value["$/day"].tolist() == ["—"]
