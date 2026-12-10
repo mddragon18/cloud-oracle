@@ -261,26 +261,56 @@ def _load_lines(df):
     return np.polyfit(df["rpm"], df["cpu"], 1), np.polyfit(df["rpm"], df["mem"], 1)
 
 
+LEVEL_TAUS_MIN = (0, 30, 60, 120, 240, 480)  # decay of the level correction; 0 = plain same-time-yesterday
+LEVEL_R_CLIP = (0.5, 2.0)
+
+
+def _level_ratio(y, end, period, steps=4):
+    """Last hour actual / same hour yesterday, at grid index `end` (exclusive). 1 when yesterday is ~0."""
+    import numpy as np
+    now, before = y[end - steps:end], y[end - steps - period:end - period]
+    den = float(np.mean(before)) if len(before) == steps else 0.0
+    if den <= 1e-6 * max(1.0, float(np.mean(np.abs(y)))):  # nothing yesterday to scale by
+        return 1.0
+    return float(np.clip(float(np.mean(now)) / den, *LEVEL_R_CLIP))
+
+
+def _sn_path(y, end, period, n, r, tau, step_minutes):
+    """Yesterday's values for grid steps end..end+n-1, moved toward the current level: x * (1 + (r-1) e^(-h/tau))."""
+    import numpy as np
+    base = np.array([y[end - period + i % period] for i in range(n)], float)
+    if tau == 0 or r == 1.0:
+        return base
+    h = (np.arange(n) + 1) * step_minutes
+    return base * (1 + (r - 1) * np.exp(-h / tau))
+
+
 def _seasonal_naive(points, horizon_minutes, step_minutes, held_minutes=1440):
-    """"Same time yesterday": the forecast for t+h is the value at t+h-24h on the 15-minute grid.
-    Scored on the last `held_minutes` (predicted from the day before them), the same span ARIMA holds out;
-    the 80% band is the 10th-90th percentile of those held-out residuals. None if the stretch is too short."""
+    """"Same time yesterday": the forecast for t+h is the value at t+h-24h on the 15-minute grid, scaled toward
+    today's level by r = last hour / same hour yesterday, with the correction fading as exp(-h/tau). tau comes from
+    LEVEL_TAUS_MIN (0 = no correction), picked by error on the last `held_minutes` (the span ARIMA holds out),
+    predicted from the start of that span. The 80% band is the 10th-90th percentile of those held-out residuals.
+    None if the stretch is too short."""
     import numpy as np
     df = _frame(points, step_minutes)
     period, n = 1440 // step_minutes, held_minutes // step_minutes
     y = df["rpm"].to_numpy()
-    if len(y) < period + n:
+    if len(y) < period + n + 4:
         return None
-    actual, pred = y[-n:], y[-n - period:-period]
-    err = errors(actual, pred)
+    start = len(y) - n
+    actual, r_held = y[start:], _level_ratio(y, start, period)
+    scored = []
+    for tau in LEVEL_TAUS_MIN:
+        pred = _sn_path(y, start, period, n, r_held, tau, step_minutes)
+        e = errors(actual, pred)
+        scored.append((e["mape_pct"] if e["mape_pct"] is not None else float("inf"), tau, e, pred))
+    _, tau, err, pred = min(scored, key=lambda x: (x[0], x[1]))  # ties go to the smaller correction
     lo_r, hi_r = np.percentile(actual - pred, [10, 90])
     (cpu_a, cpu_b), (mem_a, mem_b) = _load_lines(df)
     last = df.index[-1].to_pydatetime()
-    series = []
-    for i in range(horizon_minutes // step_minutes):
-        m = y[len(y) - period + i % period]  # past 24 h ahead, the forecast repeats yesterday again
-        series.append(_row(last + timedelta(minutes=(i + 1) * step_minutes), m,
-                           cpu_a * m + cpu_b, mem_a * m + mem_b, m + lo_r, m + hi_r))
+    mean = _sn_path(y, len(y), period, horizon_minutes // step_minutes, _level_ratio(y, len(y), period), tau, step_minutes)
+    series = [_row(last + timedelta(minutes=(i + 1) * step_minutes), m, cpu_a * m + cpu_b, mem_a * m + mem_b,
+                   m + lo_r, m + hi_r) for i, m in enumerate(mean)]
     accuracy = {"mape_pct": None if err["mape_pct"] is None else round(err["mape_pct"], 2),
                 "rmse": round(err["rmse"], 2), "holdout_minutes": held_minutes}
     return series, accuracy, "seasonal-naive"

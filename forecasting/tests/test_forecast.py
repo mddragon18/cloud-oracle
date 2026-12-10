@@ -106,7 +106,8 @@ def test_sliding_window():
 
     r = forecast(week, window=72)
     assert r["model"] == "arima" and r["window_hours"] == 72 and r["accuracy"]["holdout_minutes"] == 1440
-    assert forecast(week, window=48)["model"] == "arima-short"  # 48 h can never reach the 2-day model
+    w48 = forecast(week, window=48)  # 48 h can never reach the 2-day model: scored on the short 3 h span
+    assert w48["model"] in ("arima-short", "seasonal-naive") and w48["accuracy"]["holdout_minutes"] == 180
     assert forecast(week, window=7)["model"] == "arima-short"
     assert forecast(week, window=5)["model"] == "naive"
 
@@ -349,3 +350,25 @@ def test_crash_in_seasonal_naive_too_still_answers(monkeypatch):
     monkeypatch.setattr(f, "_seasonal_naive", lambda *a, **k: (_ for _ in ()).throw(ValueError("boom")))
     r = forecast(_step_load(3))
     assert r["model"] == "naive" and len(r["series"]) == 96
+
+
+def test_level_correction_moves_yesterday_toward_today_and_fades():
+    import numpy as np
+    import forecasting.forecast as f
+    period = 96
+    y = np.r_[np.full(period, 100.0), np.full(period, 120.0)]  # today runs 20% above yesterday
+    r = f._level_ratio(y, len(y), period)
+    assert r == 1.2
+    path = f._sn_path(y, len(y), period, 96, r, 60, 15)  # "yesterday" for the next day is the 120 level
+    assert abs(path[0] - 120 * (1 + 0.2 * np.exp(-15 / 60))) < 1e-9  # scaled by r at first...
+    assert abs(path[-1] - 120) < 1e-3  # ...fading to plain same-time-yesterday
+    assert (f._sn_path(y, len(y), period, 4, r, 0, 15) == 120).all()  # tau 0: plain same time yesterday
+
+
+def test_level_ratio_guards_zero_yesterday_and_clips():
+    import numpy as np
+    import forecasting.forecast as f
+    period = 96
+    assert f._level_ratio(np.r_[np.zeros(period), np.full(period, 50.0)], 2 * period, period) == 1.0
+    assert f._level_ratio(np.r_[np.full(period, 10.0), np.full(period, 500.0)], 2 * period, period) == 2.0
+    assert f._level_ratio(np.r_[np.full(period, 500.0), np.full(period, 10.0)], 2 * period, period) == 0.5
