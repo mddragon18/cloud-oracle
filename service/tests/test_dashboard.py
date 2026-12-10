@@ -146,7 +146,7 @@ def test_embedded_runs_recorded_aws_data_without_aws(monkeypatch):
     # newest recorded run: Nov 24-27, its idle tail after 01:57Z excluded by default
     assert src == "embedded" and q["replay_at"] == "2026-11-27T01:45:00Z" and q["data_age_minutes"] == 0
     # exact ARIMA figures vary a little with numpy/statsmodels builds: check the level, not one number
-    assert c2["model"] == "seasonal-naive" and 100 <= c3["peak_requests_per_min"] <= 160  # the run repeats exactly
+    assert c2["model"] == "arima+seasonal-naive" and 100 <= c3["peak_requests_per_min"] <= 160  # ARIMA first, then yesterday
     assert c3["options"][0] == {**c3["options"][0], "instances": 2, "instance_type": "t3.micro"}
     assert len(c.history(7)) == 1 and c.whatif(500)["options"]
     assert Client(None).forecast()[1] == "sample"  # the sample demo still reads the sample afterwards

@@ -107,7 +107,7 @@ def test_sliding_window():
     r = forecast(week, window=72)
     assert r["model"] == "arima" and r["window_hours"] == 72 and r["accuracy"]["holdout_minutes"] == 1440
     w48 = forecast(week, window=48)  # 48 h can never reach the 2-day model: scored on the short 3 h span
-    assert w48["model"] in ("arima-short", "seasonal-naive") and w48["accuracy"]["holdout_minutes"] == 180
+    assert w48["model"] in ("arima-short", "arima-short+seasonal-naive") and w48["accuracy"]["holdout_minutes"] == 180
     assert forecast(week, window=7)["model"] == "arima-short"
     assert forecast(week, window=5)["model"] == "naive"
 
@@ -259,12 +259,38 @@ def _step_load(days, day_rpm=117, night_rpm=58, start="2026-11-24T00:00:00Z"):
     return rows
 
 
-def test_seasonal_naive_wins_a_repeating_step_and_reports_its_band():
+def test_stitched_forecast_wins_a_repeating_step_and_reports_its_band():
     r = forecast(_step_load(3))
-    assert r["model"] == "seasonal-naive" and r["accuracy"]["holdout_minutes"] == 1440
-    assert r["accuracy"]["mape_pct"] < 1  # yesterday repeats exactly
+    assert r["model"] == "arima+seasonal-naive" and r["accuracy"]["holdout_minutes"] == 1440
     assert all(s["lower"] <= s["requests_per_min"] <= s["upper"] for s in r["series"])
-    assert {s["requests_per_min"] for s in r["series"]} == {117, 58}  # the step, not a smoothed curve
+    assert {s["requests_per_min"] for s in r["series"][8:]} == {117, 58}  # past 2 h: the step itself
+
+
+def test_seasonal_naive_alone_on_a_repeating_step():
+    import forecasting.forecast as f
+    s = f._seasonal_naive(f.latest_stretch(_step_load(3), 72), 1440, 15)
+    assert s[2] == "seasonal-naive" and s[1]["mape_pct"] < 1  # yesterday repeats exactly
+    assert {row["requests_per_min"] for row in s[0]} == {117, 58}
+
+
+def test_stitch_uses_arima_first_then_seasonal_naive_and_scores_the_blend():
+    import numpy as np
+    import forecasting.forecast as f
+    assert f._stitch_weight(15) == f._stitch_weight(60) == 1 and f._stitch_weight(90) == 0.5
+    assert f._stitch_weight(120) == f._stitch_weight(1440) == 0
+
+    def rows(v):
+        return [{"timestamp": f"t{i}", "requests_per_min": v, "cpu_pct": v / 10, "mem_pct": 50.0,
+                 "lower": v - 1, "upper": v + 1} for i in range(12)]
+    actual = np.full(12, 100.0)
+    a = (rows(100), {"holdout_minutes": 180}, "arima", (actual, np.full(12, 100.0)))  # perfect early
+    s = (rows(200), {"holdout_minutes": 180}, "seasonal-naive", (actual, np.full(12, 200.0)))
+    series, acc, model, (_, pred) = f._stitch(a, s, 15)
+    assert model == "arima+seasonal-naive" and acc["holdout_minutes"] == 180
+    assert [r["requests_per_min"] for r in series[:4]] == [100] * 4 and series[5]["requests_per_min"] == 150
+    assert [r["requests_per_min"] for r in series[7:]] == [200] * 5
+    assert list(pred) == [100] * 4 + [125, 150, 175] + [200] * 5
+    assert acc["mape_pct"] == round(float(np.mean(np.abs(pred - 100) / 100) * 100), 2)
 
 
 def test_selection_takes_the_lower_held_out_mape_on_the_same_day():
@@ -275,7 +301,8 @@ def test_selection_takes_the_lower_held_out_mape_on_the_same_day():
     a = f._arima(points, 1440, 15, daily=True)
     s = f._seasonal_naive(points, 1440, 15, 1440)
     assert a[1]["holdout_minutes"] == s[1]["holdout_minutes"] == 1440
-    best = a if a[1]["mape_pct"] <= s[1]["mape_pct"] else s
+    stitched = f._stitch(a, s, 15)  # ARIMA is compared with the stitched forecast, not with seasonal-naive alone
+    best = a if a[1]["mape_pct"] <= stitched[1]["mape_pct"] else stitched
     r = forecast(rows)
     assert r["model"] == best[2] and r["accuracy"] == best[1]
 
@@ -284,7 +311,7 @@ def test_short_stretch_scores_seasonal_naive_on_three_hours_from_27_h():
     import forecasting.forecast as f
     rows = _step_load(1.25)  # 30 h: arima-short range, past the 27 h needed for a 3 h look-back score
     r = forecast(rows)
-    assert r["model"] == "seasonal-naive" and r["accuracy"]["holdout_minutes"] == f.SHORT_HOLDOUT_MINUTES
+    assert r["model"] == "arima-short+seasonal-naive" and r["accuracy"]["holdout_minutes"] == f.SHORT_HOLDOUT_MINUTES
     under = forecast(_step_load(1.0))  # 24 h: no room for seasonal-naive's 3 h score
     assert under["model"] == "arima-short"
 

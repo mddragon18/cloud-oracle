@@ -133,12 +133,16 @@ def forecast(metrics, horizon_minutes=1440, step_minutes=15, cpu_threshold_pct=7
     fitted = None
     if span >= MIN_SHORT_MINUTES:
         daily = span >= MIN_HISTORY_MINUTES
-        candidates = [_guarded(_arima, points, horizon_minutes, step_minutes, daily=daily)]
+        arima = _guarded(_arima, points, horizon_minutes, step_minutes, daily=daily)
+        seasonal = None
         if span >= 1440 + (1440 if daily else SHORT_HOLDOUT_MINUTES):  # a day to look back on + the scored span
-            candidates.append(_guarded(_seasonal_naive, points, horizon_minutes, step_minutes,
-                                       1440 if daily else SHORT_HOLDOUT_MINUTES))
-        fitted = _best(candidates)
-    series, accuracy, model = fitted or _naive(points, horizon_minutes, step_minutes)
+            seasonal = _guarded(_seasonal_naive, points, horizon_minutes, step_minutes,
+                                1440 if daily else SHORT_HOLDOUT_MINUTES)
+        if arima and seasonal:  # ARIMA for the first hour, seasonal-naive after it: pick by the same held-out span
+            fitted = _best([arima, _guarded(_stitch, arima, seasonal, step_minutes)])
+        else:
+            fitted = arima or seasonal
+    series, accuracy, model = (fitted or _naive(points, horizon_minutes, step_minutes))[:3]
 
     exhaustion_at = next((s["timestamp"] for s in series if s["cpu_pct"] >= cpu_threshold_pct), None)
     return {
@@ -178,6 +182,31 @@ def _naive(points, horizon_minutes, step_minutes):
     series = [_row(last + timedelta(minutes=step * step_minutes), rpm, cpu, mem, rpm - band, rpm + band)
               for step in range(1, horizon_minutes // step_minutes + 1)]
     return series, {"mape_pct": None, "rmse": None}, "naive"
+
+
+STITCH_FROM_MIN, STITCH_TO_MIN = 60, 120  # ARIMA alone up to 1 h, linear blend to 2 h, seasonal-naive after
+
+
+def _stitch_weight(minutes_ahead):
+    """Weight on ARIMA at this many minutes ahead: 1 up to STITCH_FROM_MIN, 0 from STITCH_TO_MIN, linear between."""
+    return min(1.0, max(0.0, (STITCH_TO_MIN - minutes_ahead) / (STITCH_TO_MIN - STITCH_FROM_MIN)))
+
+
+def _stitch(arima, seasonal, step_minutes):
+    """ARIMA's short-horizon skill with seasonal-naive's day shape: blend the two by minutes ahead, both for the
+    forecast and for the held-out span (scored from the start of that span), so it is compared on equal terms."""
+    import numpy as np
+    (a_series, a_acc, a_model, (actual, a_pred)), (s_series, _, _, (_, s_pred)) = arima, seasonal
+    w = np.array([_stitch_weight((i + 1) * step_minutes) for i in range(len(actual))])
+    err = errors(actual, w * a_pred + (1 - w) * s_pred)
+    series = []
+    for i, (ra, rs) in enumerate(zip(a_series, s_series)):
+        k = _stitch_weight((i + 1) * step_minutes)
+        series.append({"timestamp": ra["timestamp"], **{f: round(k * ra[f] + (1 - k) * rs[f], 1 if f in ("cpu_pct", "mem_pct") else None)
+                                                       for f in ("requests_per_min", "cpu_pct", "mem_pct", "lower", "upper")}})
+    accuracy = {"mape_pct": None if err["mape_pct"] is None else round(err["mape_pct"], 2),
+                "rmse": round(err["rmse"], 2), "holdout_minutes": a_acc["holdout_minutes"]}
+    return series, accuracy, f"{a_model}+seasonal-naive", (actual, w * a_pred + (1 - w) * s_pred)
 
 
 def _guarded(build, *args, **kwargs):
@@ -313,13 +342,13 @@ def _seasonal_naive(points, horizon_minutes, step_minutes, held_minutes=1440):
                    m + lo_r, m + hi_r) for i, m in enumerate(mean)]
     accuracy = {"mape_pct": None if err["mape_pct"] is None else round(err["mape_pct"], 2),
                 "rmse": round(err["rmse"], 2), "holdout_minutes": held_minutes}
-    return series, accuracy, "seasonal-naive"
+    return series, accuracy, "seasonal-naive", (actual, pred)
 
 
 def _arima(points, horizon_minutes, step_minutes, daily=True):
     import numpy as np
     held = 1440 if daily else SHORT_HOLDOUT_MINUTES
-    _, _, err = holdout(points, step_minutes, held, daily)
+    held_actual, held_pred, err = holdout(points, step_minutes, held, daily)
     df = _frame(points, step_minutes)
     period = 1440 // step_minutes
     mean, lower, upper = _fit_predict(df["rpm"].to_numpy(), horizon_minutes // step_minutes, period, daily)
@@ -336,7 +365,7 @@ def _arima(points, horizon_minutes, step_minutes, daily=True):
               for i, (m, lo, hi) in enumerate(zip(mean, lower, upper))]
     accuracy = {"mape_pct": None if err["mape_pct"] is None else round(err["mape_pct"], 2),
                 "rmse": round(err["rmse"], 2), "holdout_minutes": held}
-    return series, accuracy, "arima" if daily else "arima-short"
+    return series, accuracy, "arima" if daily else "arima-short", (np.asarray(held_actual), np.asarray(held_pred))
 
 
 if __name__ == "__main__":
