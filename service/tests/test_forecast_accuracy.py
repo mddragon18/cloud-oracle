@@ -73,6 +73,7 @@ def test_endpoint(env, monkeypatch):
 
 
 def test_dashboard_draws_the_chart_when_forecasts_are_scored(monkeypatch):
+    import service.dashboard.app  # noqa: F401 - puts service/dashboard on sys.path
     import client  # the module app.py imports
     import streamlit as st
     from streamlit.testing.v1 import AppTest

@@ -17,6 +17,7 @@ needs 2 days, so a 48 h window never reaches it. On that stretch:
 """
 import csv
 import json
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -29,6 +30,7 @@ GAP_MINUTES = 15  # a longer gap ends a stretch; shorter ones are interpolated
 NAIVE_WINDOW_MINUTES = 30  # short-history fallback averages the last 30 minutes
 FOURIER_K = 3  # harmonics of the daily cycle; 3 fits a day/night shape without overfitting
 DEFAULT_WINDOW_HOURS = 72  # 2 days to train the daily model + 1 held-out day
+log = logging.getLogger(__name__)
 
 
 class NoDataError(ValueError):
@@ -131,10 +133,10 @@ def forecast(metrics, horizon_minutes=1440, step_minutes=15, cpu_threshold_pct=7
     fitted = None
     if span >= MIN_SHORT_MINUTES:
         daily = span >= MIN_HISTORY_MINUTES
-        candidates = [_arima(points, horizon_minutes, step_minutes, daily=daily)]
+        candidates = [_guarded(_arima, points, horizon_minutes, step_minutes, daily=daily)]
         if span >= 1440 + (1440 if daily else SHORT_HOLDOUT_MINUTES):  # a day to look back on + the scored span
-            candidates.append(_seasonal_naive(points, horizon_minutes, step_minutes,
-                                              1440 if daily else SHORT_HOLDOUT_MINUTES))
+            candidates.append(_guarded(_seasonal_naive, points, horizon_minutes, step_minutes,
+                                       1440 if daily else SHORT_HOLDOUT_MINUTES))
         fitted = _best(candidates)
     series, accuracy, model = fitted or _naive(points, horizon_minutes, step_minutes)
 
@@ -176,6 +178,18 @@ def _naive(points, horizon_minutes, step_minutes):
     series = [_row(last + timedelta(minutes=step * step_minutes), rpm, cpu, mem, rpm - band, rpm + band)
               for step in range(1, horizon_minutes // step_minutes + 1)]
     return series, {"mape_pct": None, "rmse": None}, "naive"
+
+
+def _guarded(build, *args, **kwargs):
+    """Run one candidate (its fit and its held-out scoring). Any exception rejects that candidate only:
+    statsmodels can raise LinAlgError ("LU decomposition error") or ValueError on some histories, and
+    forecast() must still answer with the next candidate, then naive."""
+    try:
+        return build(*args, **kwargs)
+    except Exception as e:  # noqa: BLE001 - a crashed fit is a rejected candidate, never a failed forecast
+        log.warning(json.dumps({"event": "candidate_rejected", "candidate": build.__name__.strip("_"),
+                                "error": f"{type(e).__name__}: {str(e)[:200]}"}))
+        return None
 
 
 def _best(candidates):

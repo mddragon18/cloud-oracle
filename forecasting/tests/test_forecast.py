@@ -314,3 +314,38 @@ def test_harmonics_sweep_counts_fits_that_crash():
         f._fit_predict = real
     assert out["3"]["failed_fits"] == 0 and out["6"]["failed_fits"] == out["6"]["fits"] > 0
     assert out["6"]["origins"] == 0  # every arima origin fell back, so none is scored as arima
+
+
+def _raising(kind):
+    import numpy as np
+
+    def fit(*a, **k):
+        if kind == "linalg":
+            raise np.linalg.LinAlgError("LU decomposition error.")
+        if kind == "value":
+            raise ValueError("non-stationary starting autoregressive parameters")
+        raise RuntimeError("statsmodels convergence failure")
+    return fit
+
+
+def test_crashing_arima_falls_back_to_seasonal_naive_then_naive(caplog):
+    import forecasting.forecast as f
+    real = f._fit_predict
+    try:
+        for kind in ("linalg", "value", "other"):
+            f._fit_predict = _raising(kind)
+            long = forecast(_step_load(3))  # a day to look back on: seasonal-naive takes over
+            mid = forecast(_step_load(1.0))  # 24 h: only arima-short can run, so naive
+            assert long["model"] == "seasonal-naive" and long["series"], kind
+            assert mid["model"] == "naive" and mid["series"], kind
+    finally:
+        f._fit_predict = real
+    assert "candidate_rejected" in caplog.text and "LinAlgError" in caplog.text
+
+
+def test_crash_in_seasonal_naive_too_still_answers(monkeypatch):
+    import forecasting.forecast as f
+    monkeypatch.setattr(f, "_fit_predict", _raising("linalg"))
+    monkeypatch.setattr(f, "_seasonal_naive", lambda *a, **k: (_ for _ in ()).throw(ValueError("boom")))
+    r = forecast(_step_load(3))
+    assert r["model"] == "naive" and len(r["series"]) == 96
